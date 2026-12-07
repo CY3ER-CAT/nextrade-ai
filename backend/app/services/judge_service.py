@@ -9,16 +9,22 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.core_routes import default_portfolio
-from app.agents.runtime import runtime
-from app.database.session import get_db
-from app.execution.simulator import pre_trade_check, submit_order
-from app.indicators.engine import analyze_dataframe, sma, ema, rsi, macd, bollinger, atr, adx, stochastic, vwap
-from app.indicators.engine import support_resistance
-from app.indicators.engine import support_resistance, _clean
+from app.execution.simulator import pre_trade_check
+from app.indicators.engine import (
+    _clean,
+    adx,
+    atr,
+    bollinger,
+    ema,
+    macd,
+    rsi,
+    sma,
+    stochastic,
+    support_resistance,
+    vwap,
+)
 from app.patterns.engine import detect_all
-from app.patterns.engine import detect_all
-from app.signals.validator import validate_signal
-from app.risk.engine import evaluate_trade, RiskLimits, RiskDecision
+from app.risk.engine import RiskDecision
 from app.models.entities import (
     JudgeDecision,
     JudgeFailurePattern,
@@ -33,6 +39,39 @@ from app.models.entities import (
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+# The one canonical vocabulary. Import these instead of re-declaring literals.
+VALID_DECISION_STATES = (
+    "APPROVED",
+    "REJECTED",
+    "WAITING",
+    "RE_EVALUATE",
+    "BLOCKED_BY_RISK",
+)
+VALID_RECOMMENDED_ACTIONS = (
+    "APPROVE",
+    "REJECT",
+    "WAIT",
+    "REEVALUATE",
+    "BLOCK",
+)
+
+# 13 loss categories required by the Judge specification.
+LOSS_CLASSIFICATIONS = (
+    "false_breakout",
+    "trend_reversal",
+    "weak_momentum",
+    "poor_entry_timing",
+    "insufficient_volume",
+    "support_resistance_failure",
+    "unexpected_volatility",
+    "news_driven_movement",
+    "strategy_mismatch",
+    "execution_slippage",
+    "stop_loss_too_tight",
+    "data_quality_problem",
+    "other",
+)
 
 
 class MasterTradeJudge:
@@ -129,8 +168,16 @@ class MasterTradeJudge:
             strategy_stats=strategy_stats,
         )
 
-        # 13. Submit to independent risk engine
-        risk_decision = await self._submit_to_risk_engine(decision, instrument.id)
+        # 13. Submit to independent risk engine (final authority).
+        risk_decision = await self._submit_to_risk_engine(
+            decision,
+            instrument,
+            direction=direction,
+            entry_price=entry_price,
+            quantity=getattr(candidate, "quantity", None) if candidate is not None else None,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+        )
 
         decision.risk_approved = risk_decision.approved
         decision.risk_reasons = risk_decision.reasons
@@ -198,6 +245,8 @@ class MasterTradeJudge:
             .order_by(Trade.closed_at.desc())
             .limit(50)
         )
+        if strategy_slug:
+            stmt = stmt.where(Trade.strategy == strategy_slug)
         result = await self.session.scalars(stmt)
         trades = result.all()
 
@@ -205,6 +254,7 @@ class MasterTradeJudge:
             {
                 "id": trade.id,
                 "strategy": trade.strategy,
+                "timeframe": timeframe,
                 "direction": trade.side,
                 "entry_price": trade.entry_price,
                 "exit_price": trade.exit_price,
@@ -230,6 +280,8 @@ class MasterTradeJudge:
             .order_by(Trade.closed_at.desc())
             .limit(50)
         )
+        if strategy_slug:
+            stmt = stmt.where(Trade.strategy == strategy_slug)
         result = await self.session.scalars(stmt)
         trades = result.all()
 
@@ -237,6 +289,7 @@ class MasterTradeJudge:
             {
                 "id": trade.id,
                 "strategy": trade.strategy,
+                "timeframe": timeframe,
                 "direction": trade.side,
                 "entry_price": trade.entry_price,
                 "exit_price": trade.exit_price,
@@ -261,9 +314,8 @@ class MasterTradeJudge:
         result = await self.session.scalar(stmt)
         if result is not None:
             return result
-        new_health = JudgeStrategyHealth(strategy_slug=strategy_slug)
-        self.session.add(new_health)
-        return new_health
+        # Read-only path: return a transient default, do not stage an INSERT.
+        return JudgeStrategyHealth(strategy_slug=strategy_slug, win_rate=0.0)
 
     async def _compare_market_conditions(
         self,
@@ -442,22 +494,30 @@ class MasterTradeJudge:
         if len(directions) > 1:
             conflicts.append("agent_direction_disagreement")
         else:
-            agreements.append(f"all_agents_aligned_on_{directions.pop() if directions else 'HOLD'}")
+            agreed = next(iter(directions)) if directions else "HOLD"
+            agreements.append(f"all_agents_aligned_on_{agreed}")
 
         rsi = indicators_analysis.get("rsi")
-        trend = trend_volume.get("trend")
         if rsi is not None:
-            if rsi > 70 and trend == "bullish":
-                agreements.append("rsi_overbullish_confirmed_trend")
-            elif rsi < 30 and trend == "bearish":
-                agreements.append("rsi_oversold_confirmed_trend")
-            elif rsi > 70 and trend != "bullish":
-                conflicts.append("rsi_overbearish_despite_trend")
-            elif rsi < 30 and trend != "bearish":
-                conflicts.append("rsi_oversold_against_trend")
+            # ``trend_volume`` reports strength (strong/moderate/sideways), not
+            # direction, so it must not be compared to bullish/bearish.
+            if rsi > 70 and directions and "BUY" in directions:
+                conflicts.append("rsi_overbought_for_long")
+            elif rsi < 30 and directions and "SELL" in directions:
+                conflicts.append("rsi_oversold_for_short")
+            elif rsi > 70:
+                agreements.append("rsi_overbought")
+            elif rsi < 30:
+                agreements.append("rsi_oversold")
 
-        sentiment_label = news_analysis.get("sentiment_label", "neutral")
-        if sentiment_label not in ("neutral", "") and sentiment_label not in directions:
+        sentiment_label = str(news_analysis.get("sentiment_label", "neutral")).lower()
+        implied_direction = {
+            "bullish": "BUY",
+            "positive": "BUY",
+            "bearish": "SELL",
+            "negative": "SELL",
+        }.get(sentiment_label)
+        if implied_direction and directions and implied_direction not in directions:
             conflicts.append("news_sentiment_contradicts_agent_direction")
 
         return {
@@ -527,8 +587,17 @@ class MasterTradeJudge:
             - (losing / total * (total_losing_pnl / losing if losing > 0 else 0))
         )
 
-        pnls = [t.pnl for t in trades if t.pnl]
-        max_dd = max(pnls) - min(pnls) if pnls else 0.0
+        ordered = sorted(
+            trades,
+            key=lambda t: t.closed_at.timestamp() if t.closed_at else float("inf"),
+        )
+        equity = 0.0
+        peak = 0.0
+        max_dd = 0.0
+        for trade in ordered:
+            equity += trade.pnl or 0.0
+            peak = max(peak, equity)
+            max_dd = max(max_dd, peak - equity)
 
         return {
             "total_trades": total,
@@ -576,7 +645,27 @@ class MasterTradeJudge:
         strategy_health: JudgeStrategyHealth,
         strategy_stats: dict[str, Any],
     ) -> JudgeDecision:
-        """12. Generate a structured decision using Ollama qwen3.5:9b."""
+        """Build the Judge decision: deterministic verdict, LLM explanation only.
+
+        The LLM can never approve or upgrade. Its verdict is merged with the
+        deterministic verdict using a strictness ordering, so the final state is
+        always at least as cautious as the deterministic result.
+        """
+        fallback = await self._deterministic_fallback(
+            direction,
+            entry_price,
+            stop_loss,
+            take_profit,
+            strategy_slug,
+            agent_summary,
+            market_comparison,
+            indicators_analysis,
+            trend_volume,
+            news_analysis,
+            conflicts,
+            strategy_health,
+            strategy_stats,
+        )
 
         facts = self._build_judge_facts(
             direction=direction,
@@ -595,6 +684,7 @@ class MasterTradeJudge:
             historical_trades=market_comparison.get("losing_patterns", []),
         )
 
+        llm_data: dict[str, Any] | None = None
         try:
             from app.ai.ollama import ollama_client
 
@@ -603,9 +693,8 @@ class MasterTradeJudge:
                     {
                         "role": "system",
                         "content": "You are the NEXTRADE AI Master Trade Judge. "
-                        "Your responsibility is to evaluate trading signals for quality and "
-                        "risk, prevent repeated mistakes, and explain every decision. "
-                        "You must never blindly approve signals from other agents. "
+                        "Explain the deterministic facts and raise caution flags. "
+                        "You must never approve a trade; approval is deterministic. "
                         "Output MUST be valid JSON with the exact schema below. "
                         "Never add explanatory text outside the JSON.",
                     },
@@ -619,66 +708,136 @@ class MasterTradeJudge:
                 timeout_s=90,
                 allow_deep_retry=False,
             )
-
-            decision_data = self._parse_judge_json(result.content or "{}")
-
-        except Exception as exc:
+            parsed = self._parse_judge_json(result.content or "{}")
+            if not parsed.get("parse_error"):
+                llm_data = parsed
+        except Exception as exc:  # LLM failure must never approve anything
             logger.warning("Judge LLM failed: %s", exc)
-            decision_data = await self._deterministic_fallback(
-                direction, entry_price, stop_loss, take_profit,
-                strategy_slug, agent_summary, market_comparison,
-                indicators_analysis, trend_volume, news_analysis, conflicts,
-                strategy_health, strategy_stats
+
+        # Strictness ordering: index grows as the verdict gets more cautious.
+        strictness = {
+            "APPROVED": 0,
+            "WAITING": 1,
+            "RE_EVALUATE": 2,
+            "BLOCKED_BY_RISK": 3,
+            "REJECTED": 4,
+        }
+        final_decision = fallback["decision"]
+        if llm_data is not None:
+            candidate = llm_data.get("decision")
+            if candidate in strictness and strictness[candidate] > strictness[final_decision]:
+                final_decision = candidate
+
+        action_by_decision = {
+            "APPROVED": "APPROVE",
+            "REJECTED": "REJECT",
+            "WAITING": "WAIT",
+            "RE_EVALUATE": "REEVALUATE",
+            "BLOCKED_BY_RISK": "BLOCK",
+        }
+
+        reason = fallback["reason"]
+        confidence = float(fallback["confidence"])
+        supporting = list(fallback["supporting_evidence"])
+        contradicting = list(fallback["contradicting_evidence"])
+        historical_match = bool(fallback["historical_failure_match"])
+        if llm_data is not None:
+            if isinstance(llm_data.get("reason"), str) and llm_data["reason"].strip():
+                reason = llm_data["reason"]
+            confidence = min(confidence, float(llm_data["confidence"]))
+            supporting = list(llm_data.get("supporting_evidence") or [])
+            contradicting = list(llm_data.get("contradicting_evidence") or [])
+            historical_match = historical_match or bool(
+                llm_data.get("historical_failure_match", False)
             )
 
         decision = JudgeDecision(
-            decision=decision_data.get("decision", "WAITING"),
-            reason=decision_data.get("reason", "Judge evaluation completed"),
-            historical_failure_match=decision_data.get("historical_failure_match", False),
+            decision=final_decision,
+            reason=reason,
+            historical_failure_match=historical_match,
             failure_pattern_id=None,
             strategy_health=strategy_health.health_classification or "HEALTHY",
-            supporting_evidence=decision_data.get("supporting_evidence", []),
-            contradicting_evidence=decision_data.get("contradicting_evidence", []),
-            confidence=decision_data.get("confidence"),
-            recommended_action=decision_data.get("recommended_action", "WAIT"),
-            requires_risk_validation=decision_data.get("requires_risk_validation", True),
+            supporting_evidence=supporting,
+            contradicting_evidence=contradicting,
+            confidence=confidence,
+            recommended_action=action_by_decision[final_decision],
+            requires_risk_validation=True,
             agent_outputs_summary=agent_summary,
         )
 
         return decision
 
     def _parse_judge_json(self, json_str: str) -> dict[str, Any]:
-        """Parse and validate the Judge's JSON output."""
-        import json
+        """Parse and strictly validate the Judge's JSON output.
 
-        try:
-            data = json.loads(json_str)
-            required = ["decision", "reason", "confidence"]
-            for field in required:
-                if field not in data:
-                    data[field] = data.get(field, "WAITING")
+        Anything missing, malformed or out of range fails closed: the returned
+        decision is never APPROVED and ``parse_error`` is set so callers can see
+        the failure.
+        """
 
-            valid_decisions = {"APPROVED", "REJECTED", "WAITING", "RE_EVALUATE", "BLOCKED_BY_RISK"}
-            if data["decision"] not in valid_decisions:
-                data["decision"] = "WAITING"
-
-            if not isinstance(data.get("confidence"), (int, float)):
-                data["confidence"] = 0.5
-
-            return data
-
-        except (json.JSONDecodeError, ValueError) as exc:
-            logger.error("Failed to parse Judge JSON: %s, error: %s", json_str, exc)
+        def fail(reason: str) -> dict[str, Any]:
+            logger.error("Judge JSON rejected: %s", reason)
             return {
                 "decision": "WAITING",
-                "reason": "Failed to parse Judge output, using fallback",
+                "reason": f"Judge output rejected: {reason}",
                 "confidence": 0.0,
                 "historical_failure_match": False,
                 "supporting_evidence": [],
                 "contradicting_evidence": [],
                 "recommended_action": "WAIT",
                 "requires_risk_validation": True,
+                "parse_error": True,
             }
+
+        try:
+            data = json.loads(json_str)
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            return fail(f"invalid JSON: {exc}")
+
+        if not isinstance(data, dict):
+            return fail("top-level value is not an object")
+
+        required = (
+            "decision",
+            "reason",
+            "confidence",
+            "supporting_evidence",
+            "contradicting_evidence",
+        )
+        missing = [
+            field
+            for field in required
+            if field not in data or data[field] in (None, "")
+        ]
+        if missing:
+            return fail(f"missing required fields: {', '.join(missing)}")
+
+        if data["decision"] not in VALID_DECISION_STATES:
+            return fail(f"unknown decision {data['decision']!r}")
+
+        confidence = data["confidence"]
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0.0 <= float(confidence) <= 1.0
+        ):
+            return fail("confidence must be a number in [0, 1]")
+
+        if not isinstance(data["reason"], str) or not data["reason"].strip():
+            return fail("reason must be a non-empty string")
+
+        for field in ("supporting_evidence", "contradicting_evidence"):
+            if not isinstance(data[field], list):
+                return fail(f"{field} must be a list")
+
+        action = data.get("recommended_action", "WAIT")
+        if action not in VALID_RECOMMENDED_ACTIONS:
+            action = "WAIT"
+
+        data["confidence"] = float(confidence)
+        data["recommended_action"] = action
+        data["parse_error"] = False
+        return data
 
     def _build_judge_facts(
         self,
@@ -780,49 +939,51 @@ class MasterTradeJudge:
         """Fallback deterministic decision when LLM is unavailable."""
 
         reasons: list[str] = []
-        decision = "WAIT"
+        decision = "WAITING"
         confidence = 0.0
 
         if stop_loss is None:
             reasons.append("A valid stop-loss is required before any order is approved.")
             decision = "REJECTED"
             confidence = 0.3
-        elif direction == "BUY" and stop_loss is not None and stop_loss >= entry_price:
+        elif direction == "BUY" and stop_loss >= entry_price:
             reasons.append("Stop-loss must be below the entry price for a long position.")
             decision = "REJECTED"
             confidence = 0.4
 
         if decision != "REJECTED" and take_profit is not None and stop_loss is not None:
-            risk_reward = abs(take_profit - entry_price) / max(abs(stop_loss), 0.01)
+            risk_per_unit = abs(entry_price - stop_loss)
+            risk_reward = (
+                abs(take_profit - entry_price) / risk_per_unit
+                if risk_per_unit > 0
+                else 0.0
+            )
             if risk_reward < 1.0:
                 reasons.append(f"Risk/reward ratio {risk_reward:.2f} is below minimum 1.0.")
-                if decision == "WAIT":
-                    decision = "REJECTED"
+                decision = "REJECTED"
                 confidence = max(confidence, 0.3)
 
-        win_rate = strategy_stats.get("win_rate", 0.0)
-        if win_rate < 0.4 and decision != "REJECTED":
+        total_trades = int(strategy_stats.get("total_trades", 0) or 0)
+        win_rate = strategy_stats.get("win_rate", 0.0) or 0.0
+        if total_trades >= 5 and win_rate < 0.4 and decision != "REJECTED":
             reasons.append(f"Strategy win rate {win_rate:.1%} is below acceptable threshold.")
-            if decision == "WAIT":
-                decision = "WAITING"
+            decision = "WAITING"
             confidence = max(confidence, 0.3)
 
-        if conflicts.get("conflicts"):
+        if conflicts.get("conflicts") and decision != "REJECTED":
             reasons.append("Conflicting evidence: " + ", ".join(conflicts["conflicts"][:3]))
-            if decision == "WAIT":
-                decision = "WAITING"
+            decision = "WAITING"
             confidence = max(confidence, 0.4)
 
         trend = trend_volume.get("trend", "sideways")
         if direction == "BUY" and trend == "bearish" and decision != "REJECTED":
             reasons.append("Trend is bearish but signal is bullish - requires waiting.")
-            if decision == "WAIT":
-                decision = "WAITING"
+            decision = "WAITING"
             confidence = max(confidence, 0.3)
 
-        if decision == "WAIT":
-            decision = "APPROVED" if not reasons else "WAITING"
-            confidence = 0.5 if not reasons else 0.3
+        if decision == "WAITING" and not reasons:
+            decision = "APPROVED"
+            confidence = 0.5
 
         return {
             "decision": decision,
@@ -831,68 +992,158 @@ class MasterTradeJudge:
             "supporting_evidence": [],
             "contradicting_evidence": conflicts.get("conflicts", []),
             "confidence": round(confidence, 3),
-            "recommended_action": "WAIT" if decision in ("WAITING", "REJECTED") else "APPROVE",
+            "recommended_action": (
+                "WAIT" if decision in ("WAITING", "REJECTED") else "APPROVE"
+            ),
             "requires_risk_validation": True,
+            "parse_error": False,
         }
+
+    # ── ORDER GATE (deterministic, LLM-free) ───────────────────────────────────
+
+    async def evaluate_order(
+        self,
+        *,
+        instrument: Instrument,
+        direction: str,
+        entry_price: float,
+        quantity: float | None,
+        stop_loss: float | None,
+        take_profit: float | None,
+        strategy_slug: str | None,
+        agent_outputs: dict[str, Any] | None = None,
+        news_sentiment: dict[str, Any] | None = None,
+        signal_id: int | None = None,
+    ) -> JudgeDecision:
+        """Deterministic order gate used by every signal-driven order path.
+
+        This path never calls an LLM. The Judge computes a deterministic verdict,
+        then the risk engine has final authority. Either side can reject; neither
+        can upgrade the other. On any unexpected error the caller must fail closed.
+        """
+        if direction not in ("BUY", "SELL"):
+            raise ValueError(f"Unsupported direction: {direction}")
+
+        agent_summary = await self._summarize_agent_outputs(agent_outputs or {})
+        strategy_stats = await self._calculate_strategy_stats(
+            strategy_slug, instrument.id
+        )
+        strategy_health = await self._get_strategy_health(strategy_slug)
+        conflicts = await self._identify_conflicts(
+            agent_outputs or {},
+            {},
+            {"trend": "sideways"},
+            news_sentiment or {},
+        )
+
+        fallback = await self._deterministic_fallback(
+            direction,
+            entry_price,
+            stop_loss,
+            take_profit,
+            strategy_slug,
+            agent_summary,
+            {},
+            {},
+            {"trend": "sideways"},
+            news_sentiment or {},
+            conflicts,
+            strategy_health,
+            strategy_stats,
+        )
+
+        decision = JudgeDecision(
+            signal_id=signal_id,
+            instrument_id=instrument.id,
+            strategy_slug=strategy_slug,
+            decision=fallback["decision"],
+            reason=fallback["reason"],
+            historical_failure_match=False,
+            failure_pattern_id=None,
+            strategy_health=strategy_health.health_classification or "HEALTHY",
+            supporting_evidence=fallback["supporting_evidence"],
+            contradicting_evidence=fallback["contradicting_evidence"],
+            confidence=fallback["confidence"],
+            recommended_action=fallback["recommended_action"],
+            requires_risk_validation=True,
+            agent_outputs_summary=agent_summary,
+        )
+
+        risk = await self._submit_to_risk_engine(
+            decision,
+            instrument,
+            direction=direction,
+            entry_price=entry_price,
+            quantity=quantity,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+        )
+        decision.risk_approved = risk.approved
+        decision.risk_reasons = risk.reasons
+        if not risk.approved and decision.decision == "APPROVED":
+            decision.decision = "BLOCKED_BY_RISK"
+            decision.recommended_action = "BLOCK"
+
+        await self._record_decision(decision)
+        return decision
 
     # ── RISK ENGINE INTEGRATION ────────────────────────────────────────────────
 
-    async def _submit_to_risk_engine(self, decision: JudgeDecision, instrument_id: int) -> RiskDecision:
-        """13. Submit decision to independent risk engine."""
-        from app.core.config import settings
-        from app.risk.engine import evaluate_trade
-        from app.risk.engine import RiskLimits
+    async def _submit_to_risk_engine(
+        self,
+        decision: JudgeDecision,
+        instrument: Instrument,
+        *,
+        direction: str,
+        entry_price: float,
+        quantity: float | None,
+        stop_loss: float | None,
+        take_profit: float | None,
+    ) -> RiskDecision:
+        """Submit the Judge's decision to the real, deterministic risk engine.
 
-        # Use risk limits from settings
-        limits = RiskLimits.from_settings()
+        The risk engine keeps final authority. The Judge can only make the result
+        stricter, never more permissive.
+        """
+        if decision.decision != "APPROVED":
+            return RiskDecision(
+                approved=False,
+                reasons=[f"Judge decision is {decision.decision}."],
+                checks={"judge_decision": decision.decision},
+            )
 
-        # Basic risk check: if judge approved, check minimum requirements
-        approved = True
-        reasons: list[str] = []
+        portfolio = await default_portfolio(self.session)
+        risk = await pre_trade_check(
+            self.session,
+            portfolio,
+            instrument,
+            direction=direction,
+            quantity=quantity,
+            price=entry_price,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+        )
+        if not risk.approved:
+            return risk
 
-        # If judge rejected, risk also rejects
-        if decision.decision in ("REJECTED", "BLOCKED_BY_RISK"):
-            approved = False
-            reasons.append("Judge rejected the signal")
-        # If judge approved, verify basic risk constraints
-        elif decision.decision == "APPROVED":
-            # Check that stop-loss exists for long positions
-            if decision.recommended_action == "APPROVE" and decision.stop_loss is None:
-                approved = False
-                reasons.append("Stop-loss required for approval")
-            # Check basic risk limits
-            if decision.confidence is not None and decision.confidence < 0.3:
-                approved = False
-                reasons.append("Confidence too low for risk approval")
-
-        return RiskDecision(approved=approved, reasons=reasons)
+        # Judge confidence is an extra caution gate; it can only downgrade.
+        if decision.confidence is not None and decision.confidence < 0.3:
+            return RiskDecision(
+                approved=False,
+                reasons=["Judge confidence too low for approval."],
+                checks=risk.checks,
+            )
+        return risk
 
     # ── DECISION RECORDING ─────────────────────────────────────────────────────
 
     async def _record_decision(self, decision: JudgeDecision) -> None:
-        """15. Record the decision in the database."""
-        stmt = select(JudgeDecision).where(JudgeDecision.signal_id == decision.signal_id)
-        existing = await self.session.scalar(stmt)
+        """Record every Judge decision as a new immutable history row.
 
-        if existing is not None:
-            update_data = {
-                "decision": decision.decision,
-                "reason": decision.reason,
-                "historical_failure_match": decision.historical_failure_match,
-                "strategy_health": decision.strategy_health,
-                "supporting_evidence": decision.supporting_evidence,
-                "contradicting_evidence": decision.contradicting_evidence,
-                "confidence": decision.confidence,
-                "recommended_action": decision.recommended_action,
-                "requires_risk_validation": decision.requires_risk_validation,
-                "risk_approved": decision.risk_approved,
-                "risk_reasons": decision.risk_reasons,
-            }
-            for key, value in update_data.items():
-                setattr(existing, key, value)
-        else:
-            self.session.add(decision)
-
+        The old code looked up by ``signal_id``; when that was NULL it matched the
+        first NULL row and overwrote prior history. Always insert instead.
+        """
+        self.session.add(decision)
         await self.session.flush()
 
     # ── LOSS ANALYSIS ──────────────────────────────────────────────────────────
@@ -910,12 +1161,20 @@ class MasterTradeJudge:
         exit_indicators: dict[str, Any] | None = None,
         loss_classification: str | None = None,
     ) -> TradeLossAnalysis:
-        """Record post-trade loss analysis for learning."""
+        """Record post-trade loss analysis and update bounded learning state.
 
-        if loss_classification is None:
+        This closes the loop: every analysed trade writes a learning record, updates
+        strategy health, and (when a matching pattern exists) notes the failure
+        pattern that was triggered. It never edits risk limits or position sizing.
+        """
+        from app.models.entities import JudgeFailurePattern
+
+        if loss_classification not in LOSS_CLASSIFICATIONS:
             loss_classification = self._classify_loss(
                 pnl, entry_price, exit_price, direction, strategy_slug or ""
             )
+        if loss_classification not in LOSS_CLASSIFICATIONS:
+            loss_classification = "other"
 
         analysis = TradeLossAnalysis(
             trade_id=trade_id,
@@ -942,8 +1201,69 @@ class MasterTradeJudge:
             loss_classification=loss_classification,
             classification_confidence=0.5,
         )
-
         self.session.add(analysis)
+
+        # Read (never fabricate) the failure-pattern database.
+        issues: list[str] = []
+        pattern = await self.session.scalar(
+            select(JudgeFailurePattern).where(
+                JudgeFailurePattern.pattern_name == loss_classification
+            )
+        )
+        if pattern is not None:
+            issues.append(f"matched_failure_pattern:{pattern.pattern_name}")
+
+        learning = JudgeLearningRecord(
+            trade_id=trade_id,
+            direction=direction,
+            entry_price=entry_price,
+            exit_price=exit_price,
+            pnl=pnl,
+            strategy_slug=strategy_slug,
+            judge_decision="",
+            loss_classification=loss_classification,
+            risk_approved=False,
+            risk_reasons=[],
+            identified_issues=issues,
+        )
+        self.session.add(learning)
+
+        if strategy_slug:
+            health = await self.session.scalar(
+                select(JudgeStrategyHealth).where(
+                    JudgeStrategyHealth.strategy_slug == strategy_slug
+                )
+            )
+            if health is None:
+                health = JudgeStrategyHealth(strategy_slug=strategy_slug)
+                self.session.add(health)
+                await self.session.flush()
+
+            health.total_trades = (health.total_trades or 0) + 1
+            if pnl < 0:
+                health.losing_trades = (health.losing_trades or 0) + 1
+                health.consecutive_losses = (health.consecutive_losses or 0) + 1
+            else:
+                health.winning_trades = (health.winning_trades or 0) + 1
+                health.consecutive_losses = 0
+            health.win_rate = (
+                (health.winning_trades or 0) / health.total_trades
+                if health.total_trades
+                else 0.0
+            )
+
+            # Bounded state machine; SUSPENDED is sticky and can only be cleared
+            # by a human, never by this loop.
+            if health.health_classification != "SUSPENDED":
+                if health.total_trades < 5:
+                    health.health_classification = "INSUFFICIENT_DATA"
+                elif (health.consecutive_losses or 0) >= 3 or health.win_rate < 0.35:
+                    health.health_classification = "UNDERPERFORMING"
+                elif health.win_rate < 0.5:
+                    health.health_classification = "CAUTION"
+                else:
+                    health.health_classification = "HEALTHY"
+
         await self.session.flush()
         return analysis
 
@@ -955,21 +1275,38 @@ class MasterTradeJudge:
         direction: str,
         strategy_slug: str,
     ) -> str:
-        """Classify loss into one of 13 categories."""
+        """Classify a loss into one of the 13 declared categories.
+
+        Deterministic and bounded: no LLM, no risk-limit changes. The caller may
+        override the label, but it must still be one of LOSS_CLASSIFICATIONS.
+        """
+        if entry_price is None or entry_price <= 0:
+            return "data_quality_problem"
         if pnl >= 0:
             return "other"
 
+        slug = (strategy_slug or "").lower()
         loss_pct = abs(pnl / entry_price) * 100
+        price_move = abs(entry_price - (exit_price or entry_price)) / entry_price
 
-        if loss_pct > 5.0:
+        if loss_pct > 8.0:
             return "unexpected_volatility"
-        if loss_pct > 2.0:
-            return "poor_entry_timing"
-        if abs(entry_price - exit_price) / entry_price < 0.01:
-            return "execution_slippage"
-        if "reversal" in strategy_slug.lower():
+        if "news" in slug:
+            return "news_driven_movement"
+        if "reversal" in slug:
             return "trend_reversal"
-        if entry_price > exit_price and direction == "BUY":
+        if "breakout" in slug:
             return "false_breakout"
-
+        if "support" in slug or "resistance" in slug:
+            return "support_resistance_failure"
+        if "momentum" in slug and loss_pct < 1.5:
+            return "weak_momentum"
+        if slug == "":
+            return "strategy_mismatch"
+        if price_move < 0.005:
+            return "execution_slippage"
+        if loss_pct < 0.5:
+            return "stop_loss_too_tight"
+        if loss_pct < 1.0:
+            return "insufficient_volume"
         return "poor_entry_timing"

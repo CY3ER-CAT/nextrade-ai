@@ -1,3 +1,5 @@
+> **SUPERSEDED — NOT VERIFIED.** This document predates the judge repair and contains claims that were not backed by tests (see F16 in `docs/STATUS.md`). Do not rely on any "fixed", "verified" or "complete" statement below. The only authoritative status is `docs/STATUS.md`.
+
 # NEXTRADE AI — Independent Technical Audit Report
 
 ## Auditor's Conduct and Methodology

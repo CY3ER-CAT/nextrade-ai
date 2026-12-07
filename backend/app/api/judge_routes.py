@@ -8,9 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import get_logger
 from app.database.session import get_db
 from app.models.entities import JudgeDecision, JudgeFailurePattern, JudgeStrategyHealth, JudgeLearningRecord, TradeLossAnalysis, Instrument
 from app.services.judge_service import MasterTradeJudge
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/judge", tags=["Master Trade Judge"])
 
@@ -48,38 +51,46 @@ async def analyze_signal(
     """
     from app.services.judge_service import MasterTradeJudge
 
-    judge = MasterTradeJudge(session)
+    if direction not in ("BUY", "SELL"):
+        raise HTTPException(status_code=400, detail="direction must be BUY or SELL")
 
-    # We need agent outputs - for now we'll generate a basic analysis
-    # In full integration, this would come from the agent runtime
-    # Mock agent outputs for the analysis pipeline
-    agent_outputs = {
-        f"A{i}": {
-            "mode": "FAST" if i < 12 else "DEEP",
-            "signal": {
-                "direction": direction,
-                "entry": entry_price,
-                "stop_loss": stop_loss,
-                "take_profit": take_profit,
-                "confidence": 0.6,
-            },
-        }
-        for i in range(1, 21)
-    }
+    # Real inputs only. Run the actual supervisor pipeline so the Judge sees the
+    # same agent outputs, market data and sentiment the rest of the app produces.
+    from app.agents.supervisor import SupervisorAgent
 
-    # Mock market data
+    report = await SupervisorAgent().analyze(
+        session, symbol.upper(), timeframe, quote=True, deep=deep
+    )
+    if report.get("is_demo"):
+        raise HTTPException(
+            status_code=503,
+            detail="Only DEMO market data is available; Judge analysis is blocked.",
+        )
+    agent_outputs = report.get("agent_outputs") or {}
+    if not agent_outputs:
+        raise HTTPException(
+            status_code=503,
+            detail="No real agent outputs are available; Judge analysis is blocked.",
+        )
     market_data = {
-        "volume": 1_000_000,
-        "volatility": 0.02,
+        "volume": report.get("volume") or {},
+        "indicators": report.get("indicators") or {},
+    }
+    sentiment = report.get("sentiment") or {}
+    news_sentiment = {
+        "sentiment_label": (
+            sentiment.get("label")
+            or sentiment.get("sentiment_label")
+            or "neutral"
+        ),
+        "sentiment_score": sentiment.get(
+            "score", sentiment.get("sentiment_score", 0.0)
+        ),
+        "sample_size": sentiment.get("sample_size", 0),
+        "headlines": sentiment.get("headlines") or [],
     }
 
-    # Mock news sentiment
-    news_sentiment = {
-        "sentiment_label": "neutral",
-        "sentiment_score": 0.0,
-        "sample_size": 0,
-        "headlines": [],
-    }
+    judge = MasterTradeJudge(session)
 
     try:
         decision = await judge.receive_signal(

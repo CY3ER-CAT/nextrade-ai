@@ -299,6 +299,11 @@ async def paper_trade_signal(
     signal = await session.get(Signal, signal_id)
     if signal is None:
         raise HTTPException(status_code=404, detail="Signal not found")
+    if not payload.confirm_simulation:
+        raise HTTPException(
+            status_code=400,
+            detail="Paper orders are simulated. Explicit confirmation is required.",
+        )
     if signal.status != "approved":
         raise HTTPException(
             status_code=409,
@@ -315,6 +320,39 @@ async def paper_trade_signal(
     if quote.is_demo:
         raise HTTPException(status_code=503, detail="Market data is demo-only; paper execution is blocked.")
     price = quote.price
+
+    # Deterministic Judge gate: no LLM, fail closed. The risk engine still runs
+    # afterwards and keeps final authority.
+    from app.services.judge_service import MasterTradeJudge
+
+    try:
+        judge_decision = await MasterTradeJudge(session).evaluate_order(
+            instrument=instrument,
+            direction="BUY",
+            entry_price=price,
+            quantity=payload.quantity,
+            stop_loss=signal.stop_loss,
+            take_profit=signal.take_profit,
+            strategy_slug=None,
+            agent_outputs={},
+            news_sentiment=None,
+            signal_id=signal.id,
+        )
+    except Exception as exc:
+        logger.exception("Judge gate failed for signal %s", signal.id)
+        raise HTTPException(
+            status_code=503, detail="Judge gate unavailable; order blocked."
+        ) from exc
+    if judge_decision.decision != "APPROVED" or not judge_decision.risk_approved:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Master Trade Judge did not approve this order.",
+                "decision": judge_decision.decision,
+                "reasons": judge_decision.risk_reasons or [judge_decision.reason],
+            },
+        )
+
     decision = await pre_trade_check(
         session,
         portfolio,

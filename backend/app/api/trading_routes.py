@@ -13,6 +13,7 @@ from app.api.core_routes import default_portfolio
 from app.api.serializers import order_dict, position_dict, trade_dict
 from app.backtesting.engine import BacktestConfig, run_backtest
 from app.core.config import settings
+from app.core.logging import get_logger
 from app.database.session import get_db
 from app.execution.simulator import mark_to_market, pre_trade_check, submit_order
 from app.market_data.service import market_data
@@ -37,6 +38,7 @@ from app.schemas.api import BacktestRequest, ClosePositionRequest, HaltRequest, 
 from app.services.events import events
 
 router = APIRouter(tags=["trading"])
+logger = get_logger(__name__)
 
 
 async def _instrument_map(session: AsyncSession) -> dict[int, Instrument]:
@@ -235,6 +237,37 @@ async def create_order(payload: OrderRequest, session: AsyncSession = Depends(ge
             reason=payload.strategy,
         )
     else:
+        # Deterministic Judge gate for new long exposure (no LLM, fail closed).
+        from app.services.judge_service import MasterTradeJudge
+
+        try:
+            judge_decision = await MasterTradeJudge(session).evaluate_order(
+                instrument=instrument,
+                direction="BUY",
+                entry_price=price,
+                quantity=payload.quantity,
+                stop_loss=payload.stop_loss,
+                take_profit=payload.take_profit,
+                strategy_slug=payload.strategy,
+                agent_outputs={},
+                news_sentiment=None,
+                signal_id=None,
+            )
+        except Exception as exc:
+            logger.exception("Judge gate failed for manual order")
+            raise HTTPException(
+                status_code=503, detail="Judge gate unavailable; order blocked."
+            ) from exc
+        if judge_decision.decision != "APPROVED" or not judge_decision.risk_approved:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Master Trade Judge did not approve this order.",
+                    "decision": judge_decision.decision,
+                    "reasons": judge_decision.risk_reasons or [judge_decision.reason],
+                },
+            )
+
         decision = await pre_trade_check(
             session,
             portfolio,
