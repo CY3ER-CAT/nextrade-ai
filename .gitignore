@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+venv/
+.env
+
+# SQLite
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Logs
+logs/
+
+# Frontend build artifacts (keep source, not build)
+frontend/dist/
+
+# API docs generated references (keep source)
+docs/*.md.bak

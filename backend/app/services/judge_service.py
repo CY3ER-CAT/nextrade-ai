@@ -73,6 +73,37 @@ LOSS_CLASSIFICATIONS = (
     "other",
 )
 
+# Ordered from least to most cautious.
+DECISION_STRICTNESS = {
+    "APPROVED": 0,
+    "WAITING": 1,
+    "RE_EVALUATE": 2,
+    "BLOCKED_BY_RISK": 3,
+    "REJECTED": 4,
+}
+
+# Learning-loop bounds. These are Judge inputs only; they never touch risk limits.
+FAILURE_PATTERN_MIN_SAMPLE = 5
+FAILURE_PATTERN_THRESHOLD = 0.6
+FAILURE_PATTERN_DECAY_HALF_LIFE_DAYS = 30.0
+
+
+def decay_weight(
+    created_at: datetime | None,
+    now: datetime | None = None,
+    half_life_days: float = FAILURE_PATTERN_DECAY_HALF_LIFE_DAYS,
+) -> float:
+    """Recency weight in (0, 1]; halves every ``half_life_days``."""
+    if created_at is None:
+        return 0.0
+    now = now or datetime.now(timezone.utc)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    age_days = max((now - created_at).total_seconds(), 0.0) / 86400.0
+    if half_life_days <= 0:
+        return 1.0
+    return 0.5 ** (age_days / half_life_days)
+
 
 class MasterTradeJudge:
     """Central intelligence component that reviews, approves, rejects, pauses and learns
@@ -151,6 +182,9 @@ class MasterTradeJudge:
         )
 
         # 12. Generate structured decision
+        failure_pattern = await self._matching_failure_pattern(
+            strategy_slug, timeframe
+        )
         decision = await self._generate_decision(
             direction=direction,
             entry_price=entry_price,
@@ -166,6 +200,7 @@ class MasterTradeJudge:
             conflicts=conflicts,
             strategy_health=strategy_health,
             strategy_stats=strategy_stats,
+            failure_pattern=failure_pattern,
         )
 
         # 13. Submit to independent risk engine (final authority).
@@ -302,11 +337,21 @@ class MasterTradeJudge:
         ]
 
     async def _get_strategy_health(self, strategy_slug: str | None) -> JudgeStrategyHealth:
-        """5. Retrieve strategy performance."""
-        from app.models.entities import JudgeStrategyHealth
+        """Retrieve strategy performance.
 
+        Read-only: never inserts a row as a side effect. Returns a transient
+        default when no DB row exists; the caller must never rely on DB state
+        across sessions.
+        """
         if strategy_slug is None:
-            return JudgeStrategyHealth(strategy_slug="unknown", win_rate=0.0)
+            return JudgeStrategyHealth(
+                strategy_slug="unknown",
+                win_rate=0.0,
+                total_trades=0,
+                winning_trades=0,
+                losing_trades=0,
+                health_classification="HEALTHY",
+            )
 
         stmt = select(JudgeStrategyHealth).where(
             JudgeStrategyHealth.strategy_slug == strategy_slug
@@ -314,8 +359,15 @@ class MasterTradeJudge:
         result = await self.session.scalar(stmt)
         if result is not None:
             return result
-        # Read-only path: return a transient default, do not stage an INSERT.
-        return JudgeStrategyHealth(strategy_slug=strategy_slug, win_rate=0.0)
+        # No row in DB: return a transient default. Do NOT add to session.
+        return JudgeStrategyHealth(
+            strategy_slug=strategy_slug,
+            win_rate=0.0,
+            total_trades=0,
+            winning_trades=0,
+            losing_trades=0,
+            health_classification="HEALTHY",
+        )
 
     async def _compare_market_conditions(
         self,
@@ -644,6 +696,7 @@ class MasterTradeJudge:
         conflicts: dict[str, Any],
         strategy_health: JudgeStrategyHealth,
         strategy_stats: dict[str, Any],
+        failure_pattern: JudgeFailurePattern | None = None,
     ) -> JudgeDecision:
         """Build the Judge decision: deterministic verdict, LLM explanation only.
 
@@ -765,7 +818,7 @@ class MasterTradeJudge:
             agent_outputs_summary=agent_summary,
         )
 
-        return decision
+        return self._apply_failure_pattern(decision, failure_pattern)
 
     def _parse_judge_json(self, json_str: str) -> dict[str, Any]:
         """Parse and strictly validate the Judge's JSON output.
@@ -1014,6 +1067,7 @@ class MasterTradeJudge:
         agent_outputs: dict[str, Any] | None = None,
         news_sentiment: dict[str, Any] | None = None,
         signal_id: int | None = None,
+        timeframe: str = "1d",
     ) -> JudgeDecision:
         """Deterministic order gate used by every signal-driven order path.
 
@@ -1068,6 +1122,10 @@ class MasterTradeJudge:
             requires_risk_validation=True,
             agent_outputs_summary=agent_summary,
         )
+        failure_pattern = await self._matching_failure_pattern(
+            strategy_slug, timeframe
+        )
+        self._apply_failure_pattern(decision, failure_pattern)
 
         risk = await self._submit_to_risk_engine(
             decision,
@@ -1146,6 +1204,199 @@ class MasterTradeJudge:
         self.session.add(decision)
         await self.session.flush()
 
+    # ── FAILURE PATTERNS (bounded, decayed, reversible) ────────────────────────
+
+    async def _update_failure_pattern(
+        self, strategy_slug: str | None, timeframe: str, classification: str
+    ) -> JudgeFailurePattern | None:
+        """Create/update a failure pattern from real closed-trade learning records.
+
+        - fewer than 2 same-class losses: no pattern row at all
+        - 2..min_sample-1: CANDIDATE only
+        - >= min_sample and failure_rate >= threshold and >= strategy baseline:
+          CONFIRMED (blocks later matching signals)
+        - recency decay is applied to every count; a stale pattern can be demoted
+        """
+        if not strategy_slug or classification == "other":
+            return None
+
+        rows = list(
+            await self.session.scalars(
+                select(JudgeLearningRecord)
+                .where(JudgeLearningRecord.strategy_slug == strategy_slug)
+                .order_by(JudgeLearningRecord.created_at)
+            )
+        )
+        class_rows = [r for r in rows if r.loss_classification == classification]
+        if len(class_rows) < 2:
+            return None
+
+        now = datetime.now(timezone.utc)
+        total_w = sum(decay_weight(r.created_at, now) for r in rows)
+        loss_w = sum(
+            decay_weight(r.created_at, now) for r in rows if (r.pnl or 0) < 0
+        )
+        occ_w = sum(decay_weight(r.created_at, now) for r in class_rows)
+        fail_w = sum(
+            decay_weight(r.created_at, now)
+            for r in class_rows
+            if (r.pnl or 0) < 0
+        )
+        if occ_w <= 0:
+            return None
+        baseline = loss_w / total_w if total_w else 0.0
+        failure_rate = fail_w / occ_w
+
+        if len(class_rows) < FAILURE_PATTERN_MIN_SAMPLE:
+            status = "CANDIDATE"
+        elif (
+            round(occ_w, 6) >= FAILURE_PATTERN_MIN_SAMPLE
+            and failure_rate >= FAILURE_PATTERN_THRESHOLD
+            and failure_rate >= baseline
+        ):
+            status = "CONFIRMED"
+        else:
+            status = "CANDIDATE"
+
+        consecutive = 0
+        for row in sorted(
+            class_rows,
+            key=lambda r: r.created_at.timestamp() if r.created_at else 0.0,
+            reverse=True,
+        ):
+            if (row.pnl or 0) < 0:
+                consecutive += 1
+            else:
+                break
+
+        pattern = await self.session.scalar(
+            select(JudgeFailurePattern).where(
+                JudgeFailurePattern.strategy_slug == strategy_slug,
+                JudgeFailurePattern.timeframe == timeframe,
+                JudgeFailurePattern.pattern_name == classification,
+            )
+        )
+        if pattern is None:
+            pattern = JudgeFailurePattern(
+                strategy_slug=strategy_slug,
+                timeframe=timeframe,
+                pattern_name=classification,
+                min_sample_size=FAILURE_PATTERN_MIN_SAMPLE,
+                failure_threshold=FAILURE_PATTERN_THRESHOLD,
+            )
+            self.session.add(pattern)
+
+        pattern.total_occurrences = len(class_rows)
+        pattern.total_failures = sum(
+            1 for row in class_rows if (row.pnl or 0) < 0
+        )
+        pattern.failure_rate = round(failure_rate, 4)
+        pattern.consecutive_failures = consecutive
+        pattern.suspension_status = status
+        pattern.match_score = round(failure_rate, 4)
+        pattern.last_triggered_at = now
+        pattern.associated_indicators = {
+            "baseline_loss_rate": round(baseline, 4),
+            "decay_half_life_days": FAILURE_PATTERN_DECAY_HALF_LIFE_DAYS,
+            "effective_occurrences": round(occ_w, 3),
+            "effective_losses": round(fail_w, 3),
+        }
+        await self.session.flush()
+        return pattern
+
+    async def _matching_failure_pattern(
+        self, strategy_slug: str | None, timeframe: str = "1d"
+    ) -> JudgeFailurePattern | None:
+        """Return a still-valid confirmed pattern, applying decay at read time.
+
+        A confirmed pattern whose decayed sample/rate falls below the bounds is
+        demoted to CANDIDATE (reversible) and no longer blocks signals.
+        """
+        if not strategy_slug:
+            return None
+        patterns = list(
+            await self.session.scalars(
+                select(JudgeFailurePattern).where(
+                    JudgeFailurePattern.strategy_slug == strategy_slug,
+                    JudgeFailurePattern.timeframe == timeframe,
+                    JudgeFailurePattern.suspension_status.in_(
+                        ("CONFIRMED", "SUSPENDED", "CAUTION")
+                    ),
+                )
+            )
+        )
+        if not patterns:
+            return None
+
+        rows = list(
+            await self.session.scalars(
+                select(JudgeLearningRecord).where(
+                    JudgeLearningRecord.strategy_slug == strategy_slug
+                )
+            )
+        )
+        now = datetime.now(timezone.utc)
+        total_w = sum(decay_weight(r.created_at, now) for r in rows)
+        loss_w = sum(
+            decay_weight(r.created_at, now) for r in rows if (r.pnl or 0) < 0
+        )
+        baseline = loss_w / total_w if total_w else 0.0
+
+        for pattern in patterns:
+            class_rows = [
+                r
+                for r in rows
+                if r.loss_classification == pattern.pattern_name
+            ]
+            occ_w = sum(decay_weight(r.created_at, now) for r in class_rows)
+            fail_w = sum(
+                decay_weight(r.created_at, now)
+                for r in class_rows
+                if (r.pnl or 0) < 0
+            )
+            rate = fail_w / occ_w if occ_w else 0.0
+            still_valid = (
+                round(occ_w, 6)
+                >= (pattern.min_sample_size or FAILURE_PATTERN_MIN_SAMPLE)
+                and rate >= (pattern.failure_threshold or FAILURE_PATTERN_THRESHOLD)
+                and rate >= baseline
+            )
+            if still_valid:
+                pattern.failure_rate = round(rate, 4)
+                pattern.match_score = round(rate, 4)
+                await self.session.flush()
+                return pattern
+            pattern.suspension_status = "CANDIDATE"
+        await self.session.flush()
+        return None
+
+    @staticmethod
+    def _apply_failure_pattern(
+        decision: JudgeDecision, pattern: JudgeFailurePattern | None
+    ) -> JudgeDecision:
+        if pattern is None:
+            return decision
+        decision.historical_failure_match = True
+        decision.failure_pattern_id = pattern.id
+        target = (
+            "REJECTED"
+            if (pattern.consecutive_failures or 0) >= 3
+            or (pattern.failure_rate or 0.0) >= 0.8
+            else "WAITING"
+        )
+        if DECISION_STRICTNESS[target] > DECISION_STRICTNESS.get(
+            decision.decision, 0
+        ):
+            decision.decision = target
+            decision.recommended_action = (
+                "REJECT" if target == "REJECTED" else "WAIT"
+            )
+            decision.reason = (
+                decision.reason
+                + f" | confirmed failure pattern: {pattern.pattern_name}"
+            ).strip(" |")
+        return decision
+
     # ── LOSS ANALYSIS ──────────────────────────────────────────────────────────
 
     async def record_trade_loss_analysis(
@@ -1160,15 +1411,14 @@ class MasterTradeJudge:
         entry_indicators: dict[str, Any] | None = None,
         exit_indicators: dict[str, Any] | None = None,
         loss_classification: str | None = None,
+        timeframe: str = "1d",
     ) -> TradeLossAnalysis:
         """Record post-trade loss analysis and update bounded learning state.
 
         This closes the loop: every analysed trade writes a learning record, updates
-        strategy health, and (when a matching pattern exists) notes the failure
-        pattern that was triggered. It never edits risk limits or position sizing.
+        strategy health, and updates failure patterns. It never edits risk limits or
+        position sizing.
         """
-        from app.models.entities import JudgeFailurePattern
-
         if loss_classification not in LOSS_CLASSIFICATIONS:
             loss_classification = self._classify_loss(
                 pnl, entry_price, exit_price, direction, strategy_slug or ""
@@ -1183,6 +1433,7 @@ class MasterTradeJudge:
             direction=direction,
             realized_pnl=pnl,
             strategy_slug=strategy_slug,
+            timeframe=timeframe,
             entry_indicators=entry_indicators or {},
             exit_indicators=exit_indicators or {},
             entry_candlestick_pattern="",
@@ -1203,15 +1454,8 @@ class MasterTradeJudge:
         )
         self.session.add(analysis)
 
-        # Read (never fabricate) the failure-pattern database.
+        # REAL losses drive the pattern database; nothing is fabricated here.
         issues: list[str] = []
-        pattern = await self.session.scalar(
-            select(JudgeFailurePattern).where(
-                JudgeFailurePattern.pattern_name == loss_classification
-            )
-        )
-        if pattern is not None:
-            issues.append(f"matched_failure_pattern:{pattern.pattern_name}")
 
         learning = JudgeLearningRecord(
             trade_id=trade_id,
@@ -1220,6 +1464,7 @@ class MasterTradeJudge:
             exit_price=exit_price,
             pnl=pnl,
             strategy_slug=strategy_slug,
+            timeframe=timeframe,
             judge_decision="",
             loss_classification=loss_classification,
             risk_approved=False,
@@ -1264,6 +1509,15 @@ class MasterTradeJudge:
                 else:
                     health.health_classification = "HEALTHY"
 
+        await self.session.flush()
+        pattern = await self._update_failure_pattern(
+            strategy_slug, timeframe, loss_classification
+        )
+        if pattern is not None:
+            issues.append(
+                f"failure_pattern:{pattern.pattern_name}:{pattern.suspension_status}"
+            )
+            learning.identified_issues = list(issues)
         await self.session.flush()
         return analysis
 

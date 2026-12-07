@@ -18,6 +18,25 @@ import math  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import pytest  # noqa: E402
+import pytest_asyncio  # noqa: E402
+
+
+@pytest_asyncio.fixture
+async def db_session(tmp_path):
+    """A fresh, fully isolated SQLite database for judge/learning tests."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.database.base import Base
+
+    url = f"sqlite+aiosqlite:///{(tmp_path / 'judge.db').as_posix()}"
+    engine = create_async_engine(url, poolclass=NullPool)
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as session:
+        yield session
+    await engine.dispose()
 
 
 @pytest.fixture(scope="session")

@@ -201,23 +201,56 @@ async def _apply_fill(
             existing.quantity = 0
             existing.market_value = 0
             existing.unrealized_pnl = 0
-            session.add(
-                Trade(
-                    portfolio_id=portfolio.id,
-                    instrument_id=instrument.id,
-                    side="LONG",
-                    quantity=quantity,
+            # Attribute the closed trade to the entry strategy, not the generic
+            # "position close" reason on the closing order.
+            strategy_slug = order.reason or "manual"
+            entry_order = await session.scalar(
+                select(Order)
+                .where(
+                    Order.portfolio_id == portfolio.id,
+                    Order.instrument_id == instrument.id,
+                    Order.side == "BUY",
+                    Order.status == "FILLED",
+                )
+                .order_by(Order.filled_at.desc())
+                .limit(1)
+            )
+            if entry_order is not None and entry_order.reason:
+                strategy_slug = entry_order.reason
+            trade = Trade(
+                portfolio_id=portfolio.id,
+                instrument_id=instrument.id,
+                side="LONG",
+                quantity=quantity,
+                entry_price=entry,
+                exit_price=price,
+                pnl=realized,
+                fees=fees,
+                opened_at=existing.opened_at,
+                closed_at=datetime.now(timezone.utc),
+                strategy=strategy_slug,
+                notes="Simulated paper trade",
+                is_simulated=True,
+            )
+            session.add(trade)
+            await session.flush()
+            # Close the learning loop on the normal simulator path. A failure here
+            # must never roll back or block a completed fill.
+            try:
+                from app.services.judge_service import MasterTradeJudge
+
+                await MasterTradeJudge(session).record_trade_loss_analysis(
+                    trade_id=trade.id,
+                    direction="LONG",
                     entry_price=entry,
                     exit_price=price,
                     pnl=realized,
-                    fees=fees,
-                    opened_at=existing.opened_at,
-                    closed_at=datetime.now(timezone.utc),
-                    strategy=order.reason or "manual",
-                    notes="Simulated paper trade",
-                    is_simulated=True,
+                    strategy_slug=strategy_slug,
                 )
-            )
+            except Exception:
+                logger.exception(
+                    "Post-trade Judge learning update failed for trade %s", trade.id
+                )
         else:
             existing.market_value = round(existing.quantity * market_price, 2)
             existing.unrealized_pnl = round((market_price - entry) * existing.quantity, 2)

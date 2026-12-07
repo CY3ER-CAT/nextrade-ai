@@ -337,6 +337,7 @@ async def paper_trade_signal(
             agent_outputs={},
             news_sentiment=None,
             signal_id=signal.id,
+            timeframe=signal.timeframe,
         )
     except Exception as exc:
         logger.exception("Judge gate failed for signal %s", signal.id)

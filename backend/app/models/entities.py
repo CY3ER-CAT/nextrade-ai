@@ -354,6 +354,7 @@ class Order(Base):
     slippage: Mapped[float] = mapped_column(Float, default=0)
     reason: Mapped[str] = mapped_column(Text, default="")
     is_simulated: Mapped[bool] = mapped_column(Boolean, default=True)
+    timeframe: Mapped[str] = mapped_column(String(8), default='1d', nullable=True)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     filled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
