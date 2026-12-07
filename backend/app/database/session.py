@@ -46,3 +46,11 @@ async def init_db() -> None:
 
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        # Migration: add timeframe column to trades table if missing
+        from sqlalchemy import text
+        result = await connection.execute(text("PRAGMA table_info(trades)"))
+        columns = [row[1] for row in result.fetchall()]
+        if 'timeframe' not in columns:
+            # Add timeframe column as NULLABLE, no default value
+            # Old rows will keep NULL; new rows get default from application logic
+            await connection.execute(text("ALTER TABLE trades ADD COLUMN timeframe TEXT"))

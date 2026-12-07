@@ -46,6 +46,17 @@ async def lifespan(app: FastAPI):
     async with SessionLocal() as session:
         await seed_database(session)
         await apply_model_settings(session)
+    # Set up async engine for test fixtures
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+    import os
+    engine_url = os.environ.get(
+        "NEXTRADE_DATABASE_URL",
+        "sqlite+aiosqlite:////:memory:",
+    )
+    app.state._engine = create_async_engine(
+        engine_url, poolclass=NullPool, echo=False
+    )
     task = asyncio.create_task(_heartbeat())
     if settings.warm_on_startup:
         app.state.warm_task = asyncio.create_task(ollama_client.warm())
