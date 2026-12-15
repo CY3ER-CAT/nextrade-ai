@@ -21,7 +21,7 @@ Decided 2026-12-15. Paper money only until results prove an edge.
 | B1 | Autopilot: automatic entries/exits, risk-sized, audit-logged | Done |
 | B2 | Claude as Judge model via the local `claude` CLI (Pro plan), Opus default, Ollama fallback; Settings switch + connection test | Done |
 | B3 | Live screen: buy price, current price/value, P&L, auto-sell stop/target and distance; closed trades (bought at / sold at / why); account summary | Done |
-| B4 | Alerts on every buy/sell: dashboard, Mac notification, Telegram | Planned |
+| B4 | Alerts on every buy/sell: dashboard, Mac notification, Telegram | Done |
 | B5 | Performance scorecard: win rate, profit after fees, max drawdown, per strategy/asset | Planned |
 | B6 | Run 2–4 weeks on paper; review scorecard | Planned |
 | B7 | Only if B6 is positive: regulated broker (Zerodha in India, Alpaca in US) with a separate live-mode switch | Later |

@@ -5,6 +5,7 @@ import { api } from "../services/api";
 import type { AutopilotLogEntry, AutopilotStatus } from "../services/api";
 import { useApi } from "../hooks/useApi";
 import { JudgeModelCard } from "../components/JudgeModelCard";
+import { AlertsCard } from "../components/AlertsCard";
 import { useApp } from "../state/AppState";
 import { Badge, Card, CardHead, EmptyState, ErrorNote, Field, InlineStat, PageHeader, Spinner } from "../components/ui";
 import { dateTime, money, timeAgo } from "../lib/format";
@@ -192,8 +193,9 @@ export function Autopilot() {
         </Card>
       </div>
 
-      <div style={{ marginTop: 14 }}>
+      <div className="grid grid-2" style={{ marginTop: 14 }}>
         <JudgeModelCard />
+        <AlertsCard />
       </div>
 
       <Card style={{ marginTop: 14 }}>

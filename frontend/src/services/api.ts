@@ -67,6 +67,14 @@ export interface JudgeModelTest {
   error?: string;
 }
 
+export interface AlertSettings {
+  mac: boolean;
+  telegram: boolean;
+  telegram_chat_id: string;
+  telegram_token_set: boolean;
+  mac_supported: boolean;
+}
+
 export interface AutopilotConfig {
   enabled: boolean;
   interval_minutes: number;
@@ -113,6 +121,11 @@ export const api = {
   setJudgeModel: (body: { provider: JudgeModel["provider"]; claude_model: ClaudeModel }) =>
     request<JudgeModel>("/ai/judge-model", { method: "PUT", body: JSON.stringify(body) }),
   testJudgeModel: () => request<JudgeModelTest>("/ai/judge-model/test", { method: "POST" }),
+  alertSettings: (signal?: AbortSignal) => request<AlertSettings>("/alerts", {}, signal),
+  updateAlerts: (body: Partial<Omit<AlertSettings, "telegram_token_set" | "mac_supported">> & { telegram_token?: string }) =>
+    request<AlertSettings>("/alerts", { method: "PUT", body: JSON.stringify(body) }),
+  testAlerts: () => request<{ ok: boolean; results: Record<string, string> }>("/alerts/test", { method: "POST" }),
+  findTelegramChat: () => request<AlertSettings>("/alerts/telegram/find-chat", { method: "POST" }),
   autopilot: (signal?: AbortSignal) => request<AutopilotStatus>("/autopilot", {}, signal),
   updateAutopilot: (payload: Partial<AutopilotConfig>) =>
     request<AutopilotStatus>("/autopilot", { method: "PUT", body: JSON.stringify(payload) }),
