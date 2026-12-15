@@ -122,6 +122,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // Autopilot buys/sells arrive twice: as autopilot_* and as a readable
         // "alert" (sent for filled orders). Show the alert only.
         if (type === "autopilot_entry" || type === "autopilot_exit") return;
+        // Actionable binary signals arrive as "alert"; shadow ones are not advice.
+        if (type === "binary_signal") return;
+        if (type === "binary_result") {
+          if (payload.shadow) return;
+          const result = String(payload.status ?? "");
+          push(`Signal result: ${result}`, `${payload.direction ?? ""} ${payload.symbol ?? ""}`, result === "WIN" ? "positive" : result === "LOSS" ? "negative" : "info", "binary");
+          return;
+        }
         if (type === "alert") {
           const title = String(payload.title ?? "Alert");
           const tone = title.includes(" sold ") && String(payload.message ?? "").includes("Result: -") ? "negative" : "positive";

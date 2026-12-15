@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent_routes, ai_routes, alerts_routes, autopilot_routes, core_routes, market_routes, trading_routes, ws_routes
+from app.api import agent_routes, ai_routes, alerts_routes, autopilot_routes, binary_routes, core_routes, market_routes, trading_routes, ws_routes
 from app.core.config import PROJECT_ROOT, settings
 from app.core.logging import configure_logging, get_logger
 from app.database.seed import seed_database
@@ -62,9 +62,15 @@ async def lifespan(app: FastAPI):
         app.state.warm_task = asyncio.create_task(ollama_client.warm())
     from app.autopilot.engine import autopilot, load_config
 
+    from app.binary.engine import binary_engine
+    from app.binary.engine import load_config as load_binary_config
+
     async with SessionLocal() as session:
         if (await load_config(session)).enabled:
             autopilot.start()
+        # The test suite must never start live background work.
+        if settings.environment != "test" and (await load_binary_config(session)).enabled:
+            binary_engine.start()
     logger.info("API ready at %s", settings.api_prefix)
     try:
         yield
@@ -73,6 +79,7 @@ async def lifespan(app: FastAPI):
         with contextlib.suppress(asyncio.CancelledError):
             await task
         await autopilot.stop()
+        await binary_engine.stop()
         from app.services.notifier import notifier
 
         await notifier.drain()
@@ -109,6 +116,7 @@ app.include_router(ai_routes.router, prefix=settings.api_prefix)
 app.include_router(agent_routes.router, prefix=settings.api_prefix)
 app.include_router(autopilot_routes.router, prefix=settings.api_prefix)
 app.include_router(alerts_routes.router, prefix=settings.api_prefix)
+app.include_router(binary_routes.router, prefix=settings.api_prefix)
 app.include_router(trading_routes.router, prefix=settings.api_prefix)
 app.include_router(ws_routes.router)
 app.include_router(ws_routes.router, prefix=settings.api_prefix)

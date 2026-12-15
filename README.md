@@ -147,6 +147,50 @@ closed trades over at least 14 days, net profit above zero, profit factor of at
 least 1.2, and a worst drop (max drawdown) of at most 10%. The thresholds are
 fixed in `backend/app/analytics/scorecard.py` and never adjust themselves.
 
+## Signal Center (CALL/PUT signals, signal-only)
+
+**Signal Center** in the sidebar (`/signal-center`) produces CALL / PUT signals
+with an expiry on forex pairs and crypto (default: EURUSD, GBPUSD, USDJPY,
+AUDUSD, BTC, ETH on 5-minute candles, 5-minute expiry). It never places trades:
+Quotex publishes no official API, so NEXTRADE shows a clearly labelled
+*Quotex: not connected* state and you decide every trade yourself. Note that
+Quotex is on the Reserve Bank of India's Alert List of unauthorised forex
+trading platforms.
+
+How it works:
+
+- **Rules** (`backend/app/binary/strategies.py`): four textbook strategies
+  (trend pullback, RSI reversal, Bollinger reversion, momentum breakout), each
+  allowed only in the market regime it suits. Strategies that disagree, or
+  abnormal volatility, mean NO TRADE. Most candles are NO TRADE by design.
+  Parameters are fixed defaults, never fitted to data.
+- **Measurement:** every signal records its entry from the latest completed
+  1-minute bar and is resolved against the 1-minute bar that closes at expiry:
+  WIN, LOSS, TIE (equal price) or VOID (no price within 30 minutes).
+- **Self-learning** (`backend/app/binary/learning.py`): win rates by asset,
+  timeframe, strategy, market regime and confidence band. Each strategy per
+  asset/timeframe is LEARNING, PROVEN (95% lower bound above break-even) or
+  SUSPENDED (last 30 signals below break-even). Suspended strategies keep
+  producing *shadow* signals that are measured but not shown as advice, so they
+  return automatically when their record recovers. Drift is flagged when the
+  recent record drops sharply.
+- **AI review:** the Judge AI model (Claude or Ollama) reviews each candidate
+  and can only veto. Vetoed signals are still measured, so the page shows
+  whether the AI's vetoes actually help. A per-hour cap protects your Claude
+  plan limit; if the AI fails, the rule decision stands.
+- **Break-even:** with payout *p*, you need a win rate of `1 / (1 + p)`: 54.05%
+  at 85%. Set your broker's payout in the settings.
+- **Backtest lab:** replays the same rules on real past candles (no simulated
+  data) with payout maths, an in-sample/out-of-sample split, five walk-forward
+  periods and a verdict that only reports an edge when the out-of-sample win
+  rate is above break-even with 95% confidence.
+- **Alerts:** active (non-shadow) signals use the same alert channels as the
+  autopilot.
+
+API: `GET/PUT /api/v1/binary`, `POST /api/v1/binary/start`, `/stop`,
+`/scan-once`, `GET /api/v1/binary/signals`, `/stats`, `/quotex`,
+`POST /api/v1/binary/backtest`.
+
 ### Live screen
 
 **Live** in the sidebar (`/live`) shows every open position with its buy price,
