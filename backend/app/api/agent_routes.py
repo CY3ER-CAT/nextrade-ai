@@ -379,6 +379,7 @@ async def paper_trade_signal(
         market_price=price,
         risk_decision=decision,
         reason=f"signal:{signal.id}",
+        timeframe=signal.timeframe,
     )
     if order.status == "FILLED":
         signal.status = "executed"

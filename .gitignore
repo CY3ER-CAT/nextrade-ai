@@ -1,2 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend
 node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Runtime data and logs (local only)
+data/*.db
+data/*.db-*
 data/*.backup*
+*.db.backup*
+logs/
+*.log
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

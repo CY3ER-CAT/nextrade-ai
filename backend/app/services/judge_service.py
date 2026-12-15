@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.core_routes import default_portfolio
@@ -39,6 +39,26 @@ from app.models.entities import (
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+# The Judge LLM only explains and may add caution. It answers with exactly this
+# JSON object; anything else is rejected by ``_parse_judge_json`` (fail closed).
+JUDGE_LLM_MAX_TOKENS = 512
+JUDGE_LLM_TIMEOUT_S = 60.0
+JUDGE_SYSTEM_PROMPT = (
+    "You are the NEXTRADE AI Master Trade Judge for a paper-trading research tool. "
+    "Read the FACTS and the DETERMINISTIC VERDICT. Explain the verdict in plain "
+    "language and list the evidence for and against the trade. You may keep the "
+    "verdict or make it MORE cautious; you can never make it less cautious.\n"
+    "Caution order, least to most: APPROVED, WAITING, RE_EVALUATE, "
+    "BLOCKED_BY_RISK, REJECTED.\n"
+    "Respond with ONLY one JSON object with exactly these keys:\n"
+    '{"decision": "<one of APPROVED|WAITING|RE_EVALUATE|BLOCKED_BY_RISK|REJECTED>", '
+    '"reason": "<one or two sentences>", '
+    '"confidence": <number from 0 to 1>, '
+    '"supporting_evidence": ["<short fact>", ...], '
+    '"contradicting_evidence": ["<short fact>", ...], '
+    '"historical_failure_match": <true or false>}'
+)
 
 # The one canonical vocabulary. Import these instead of re-declaring literals.
 VALID_DECISION_STATES = (
@@ -202,6 +222,8 @@ class MasterTradeJudge:
             strategy_stats=strategy_stats,
             failure_pattern=failure_pattern,
         )
+        decision.instrument_id = instrument.id
+        decision.strategy_slug = strategy_slug
 
         # 13. Submit to independent risk engine (final authority).
         risk_decision = await self._submit_to_risk_engine(
@@ -216,6 +238,11 @@ class MasterTradeJudge:
 
         decision.risk_approved = risk_decision.approved
         decision.risk_reasons = risk_decision.reasons
+        # The risk engine has final authority: an approval it refuses is blocked,
+        # exactly as on the evaluate_order path.
+        if not risk_decision.approved and decision.decision == "APPROVED":
+            decision.decision = "BLOCKED_BY_RISK"
+            decision.recommended_action = "BLOCK"
 
         # 14. Mode authorization (MANUAL/SEMI-AUTONOMOUS/AUTONOMOUS)
         # For now, we follow the risk engine result
@@ -282,6 +309,10 @@ class MasterTradeJudge:
         )
         if strategy_slug:
             stmt = stmt.where(Trade.strategy == strategy_slug)
+        if timeframe:
+            # Trades with an unknown timeframe (recorded before the column
+            # existed, or manual trades) stay visible rather than vanishing.
+            stmt = stmt.where(or_(Trade.timeframe == timeframe, Trade.timeframe.is_(None)))
         result = await self.session.scalars(stmt)
         trades = result.all()
 
@@ -289,7 +320,7 @@ class MasterTradeJudge:
             {
                 "id": trade.id,
                 "strategy": trade.strategy,
-                "timeframe": timeframe,
+                "timeframe": trade.timeframe,
                 "direction": trade.side,
                 "entry_price": trade.entry_price,
                 "exit_price": trade.exit_price,
@@ -317,6 +348,10 @@ class MasterTradeJudge:
         )
         if strategy_slug:
             stmt = stmt.where(Trade.strategy == strategy_slug)
+        if timeframe:
+            # Trades with an unknown timeframe (recorded before the column
+            # existed, or manual trades) stay visible rather than vanishing.
+            stmt = stmt.where(or_(Trade.timeframe == timeframe, Trade.timeframe.is_(None)))
         result = await self.session.scalars(stmt)
         trades = result.all()
 
@@ -324,7 +359,7 @@ class MasterTradeJudge:
             {
                 "id": trade.id,
                 "strategy": trade.strategy,
-                "timeframe": timeframe,
+                "timeframe": trade.timeframe,
                 "direction": trade.side,
                 "entry_price": trade.entry_price,
                 "exit_price": trade.exit_price,
@@ -743,23 +778,22 @@ class MasterTradeJudge:
 
             result = await ollama_client.chat(
                 [
-                    {
-                        "role": "system",
-                        "content": "You are the NEXTRADE AI Master Trade Judge. "
-                        "Explain the deterministic facts and raise caution flags. "
-                        "You must never approve a trade; approval is deterministic. "
-                        "Output MUST be valid JSON with the exact schema below. "
-                        "Never add explanatory text outside the JSON.",
-                    },
+                    {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
                     {
                         "role": "user",
-                        "content": f"FACTS:\n{facts}",
+                        "content": (
+                            f"FACTS:\n{facts}\n\n"
+                            f"DETERMINISTIC VERDICT: {fallback['decision']}\n"
+                            f"DETERMINISTIC REASON: {fallback['reason']}"
+                        ),
                     },
                 ],
-                mode="DEEP",
-                num_predict=1024,
-                timeout_s=90,
-                allow_deep_retry=False,
+                # Structured output, no hidden reasoning: thinking mode spent the
+                # whole token budget on reasoning and returned empty content.
+                mode="FAST",
+                json_mode=True,
+                num_predict=JUDGE_LLM_MAX_TOKENS,
+                timeout_s=JUDGE_LLM_TIMEOUT_S,
             )
             parsed = self._parse_judge_json(result.content or "{}")
             if not parsed.get("parse_error"):

@@ -2,7 +2,7 @@
 
 **Scope**: paper/simulated trading only. No broker integration, no live orders, no real-money code paths.
 **Repo**: `github.com/CY3ER-CAT/nextrade-ai` · branch `master` · baseline `a29cdf1`
-**Date**: 2026-12-07
+**Date**: 2026-12-07 · updated 2026-12-15
 
 > Single source of truth. A finding is **FIXED** only when a named pytest test
 > exercises it and the full backend suite passes. **PARTIAL** means the named test
@@ -28,6 +28,17 @@ $ /Users/naveenprasanth/nextrade-ai/.venv/bin/python -m pytest -q
 66 passed, 1 warning in 2.75s
 ```
 
+2026-12-15, after closing the remaining findings:
+
+```text
+$ cd backend && ../.venv/bin/python -m pytest -q
+94 passed, 1 warning
+$ cd frontend && npx vitest run
+Test Files  2 passed (2) · Tests  7 passed (7)
+$ cd frontend && npm run build      # tsc -b && vite build
+✓ built
+```
+
 - 43 pre-existing tests still pass, untouched.
 - 23 new tests in `backend/tests/test_judge_findings.py`.
 - Baseline claimed "10 test_api errors" was false: those came from post-commit edits,
@@ -48,16 +59,22 @@ $ /Users/naveenprasanth/nextrade-ai/.venv/bin/python -m pytest -q
 | F5 | `_classify_loss` implemented ~6 of 13 categories, no allowed-label validation. | **FIXED** | `test_f5_thirteen_loss_categories_exist`, `test_f5_classify_loss_returns_declared_category` |
 | F6 | Conflict detection compared trend to bullish/bearish and sentiment to BUY/SELL; also popped the only direction before the check. | **FIXED** | `test_f6_aligned_sentiment_and_trend_do_not_conflict`, `test_f6_opposing_sentiment_is_a_conflict` |
 | F7 | `max_drawdown` was `max(pnl) - min(pnl)`. | **FIXED** | `test_f7_max_drawdown_uses_equity_curve` |
-| F8 | Historical queries ignored strategy/timeframe; `timeframe` key missing. | **PARTIAL** | `test_f8_historical_trades_filter_by_strategy` — strategy filter added and `timeframe` exposed. `Trade` has no `timeframe` column, so filtering by timeframe needs a migration (not done). |
+| F8 | Historical queries ignored strategy/timeframe; `timeframe` key missing. | **FIXED** | `test_f8_historical_trades_filter_by_strategy`, `tests/test_timeframe.py` (6 tests). `Trade.timeframe` added; closed trades inherit the entry order's timeframe; signal orders store the signal's timeframe; manual orders store NULL instead of a fake `1d`. Judge queries filter by timeframe and keep NULL (legacy) rows visible. Startup adds the missing `orders.timeframe`/`trades.timeframe` columns in place (verified on a copy of the real DB: 7 trades / 15 orders preserved). |
 | F9 | `_get_strategy_health` inserted a row during a read. | **FIXED** | `test_f9_health_lookup_is_read_only` |
 | F10 | `_submit_to_risk_engine` was a stub; never called `evaluate_trade`. | **FIXED** | `test_f10_risk_gate_uses_real_engine_and_can_reject`, `test_f10_judge_rejection_is_never_upgraded_by_risk` |
 | F11 | Duplicate top-level imports. | **FIXED** | `test_f11_no_duplicate_imports` |
-| F12 | No learning loop; patterns never read; health/learning never updated. | **PARTIAL** | `test_f12_loss_analysis_updates_learning_and_health` — loss analysis now writes `JudgeLearningRecord`, updates `JudgeStrategyHealth`, and reads `JudgeFailurePattern`. `JudgeDecision.failure_pattern_id` is still not populated for live decisions (needs a decision-level matcher). |
-| F13 | `/judge/analyze` fabricated 20 agent outputs, market data and news. | **FIXED (code), UNTESTED (runtime)** | `test_f13_analyze_route_has_no_fabricated_inputs` (static). Route now runs the real `SupervisorAgent` pipeline and fails closed (503) on DEMO data or missing agent outputs. Not executed against live data/Ollama. |
-| F14 | Judge was absent from signal→order paths. | **FIXED (signal path)** / **static only (manual)** | `test_f14_signal_endpoint_blocks_when_judge_rejects` (functional: Judge rejection → 409), `test_f14_signal_order_path_invokes_judge`, `test_f14_manual_order_path_invokes_judge` (static). Manual `/orders` functional path not run. |
+| F12 | No learning loop; patterns never read; health/learning never updated. | **FIXED** | `test_f12_loss_analysis_updates_learning_and_health`, `test_f12_live_decision_records_matched_failure_pattern`, `test_f12_no_pattern_leaves_decision_unlinked`. Live decisions store `failure_pattern_id` of the confirmed pattern they match. |
+| F13 | `/judge/analyze` fabricated 20 agent outputs, market data and news. | **FIXED, runtime verified** | `test_f13_analyze_route_has_no_fabricated_inputs` (static) plus a live run on 2026-12-15: `POST /judge/analyze` for AAPL with live Yahoo data and `qwen3.5:9b` returned HTTP 200 in ~48 s with a model-written explanation (see F18–F20 for the bugs this run exposed). |
+| F14 | Judge was absent from signal→order paths. | **FIXED** | `test_f14_signal_endpoint_blocks_when_judge_rejects` (signal path) and `test_f14_manual_order_endpoint_blocked_by_real_judge` (real `POST /orders`, real Judge, no mocking of the Judge: 409 and no order row created). |
 | F15 | No Judge pytest tests. | **FIXED** | 23 tests in `backend/tests/test_judge_findings.py` |
 | F16 | Audit docs overclaim ("fully verified", fixed-but-reverted findings). | **PARTIAL** | A `SUPERSEDED — NOT VERIFIED` banner was prepended to the 7 audit docs; they were not deleted (destructive action, needs approval). No overclaiming text was silently removed. |
-| F17 | `data/nextrade.db*`, `logs/`, `frontend/dist/`, `__pycache__/` tracked in git. | **OPEN** | Still tracked. Untracking changes the repo index, so it was deferred pending approval. |
+| F17 | `data/nextrade.db*`, `logs/`, `frontend/dist/`, `__pycache__/` tracked in git. | **FIXED** | 114 generated files removed from the index with `git rm --cached` (kept on disk); full `.gitignore` written. |
+| F18 | Judge LLM call used DEEP/thinking mode with a 1024-token cap: the model spent every token thinking and returned empty content, so every live explanation was discarded. The prompt also referred to a schema it never gave. | **FIXED, runtime verified** | `test_judge_llm_call_uses_json_mode_and_states_the_schema`. Now FAST mode + Ollama JSON mode + explicit schema + the deterministic verdict in the prompt. Live: 277 tokens, content accepted. LLM still cannot approve or upgrade. |
+| F19 | `/judge/analyze` (`receive_signal`) saved decisions without `instrument_id` / `strategy_slug`. | **FIXED** | `test_analyze_pipeline_records_instrument_and_strategy`; live row verified. |
+| F20 | `receive_signal` could return `APPROVED` with `risk_approved: false` (no `BLOCKED_BY_RISK` downgrade, unlike `evaluate_order`). | **FIXED** | `test_analyze_pipeline_blocks_approval_the_risk_engine_refuses`. |
+| F21 | Real DB lacked `orders.timeframe` although the model declared it; any order query would fail on an existing install. | **FIXED** | Additive startup migration, `test_f8_migration_adds_missing_columns_to_old_database`. |
+| F22 | Shared Ollama HTTP client reused across event loops; closing it at shutdown raised `Event loop is closed`. | **FIXED** | Client is bound to its loop and recreated on a new one; suite green on repeated runs with Ollama running. |
+| F23 | Frontend `npm test` failed: no tests and a missing `src/test/setup.ts`. | **FIXED** | `src/lib/format.test.ts`, `src/services/api.test.ts` (7 tests). |
 
 ---
 
@@ -91,10 +108,6 @@ $ /Users/naveenprasanth/nextrade-ai/.venv/bin/python -m pytest -q
 
 ## Not done / next
 
-- F17: untrack generated artifacts (needs approval, changes repo index).
-- F8: add a `timeframe` column to `Trade` (migration) if timeframe filtering is required.
-- F12: populate `JudgeDecision.failure_pattern_id` in the live decision path.
-- F13: execute `/judge/analyze` against live market data + Ollama (currently static only).
-- F14: functional test for manual `/orders` path.
-- Phase 2 learning loop expansion and Phase 3 edge measurement were **not started**
-  because Phase 1 acceptance is not fully demonstrated yet.
+- `JudgeDecision.signal_id` is not set on the `/judge/analyze` path (it has no persisted signal).
+- Phase 2 learning-loop expansion and Phase 3 edge measurement are still not started.
+- The 7 older audit docs keep their `SUPERSEDED — NOT VERIFIED` banner (F16); deleting them needs approval.
