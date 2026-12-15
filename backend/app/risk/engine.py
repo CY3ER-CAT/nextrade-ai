@@ -138,7 +138,21 @@ def evaluate_trade(
         risk_budget = equity * limits.max_risk_per_trade_pct / 100
         max_by_risk = risk_budget / per_share_risk
         if quantity is None:
+            # Automatic sizing: the risk budget alone can ask for more than the
+            # account when the stop is tight, so fit every other limit as well.
+            # Explicit quantities are never resized, only checked below.
             quantity = max_by_risk
+            if direction == "BUY" and math.isfinite(price) and price > 0:
+                cost_rate = (settings.paper_fee_bps + settings.paper_slippage_bps) / 10000
+                room = min(
+                    cash / (1 + cost_rate),
+                    equity * limits.max_concentration_pct / 100 - symbol_exposure_value,
+                    equity * limits.max_exposure_pct / 100 - current_exposure_value,
+                    equity * limits.max_leverage - current_exposure_value,
+                )
+                quantity = min(quantity, math.floor(max(0.0, room) / price * 10000) / 10000)
+                if quantity <= 0:
+                    reject("No room for a new position within the cash, exposure and concentration limits.")
         checks["risk_budget"] = round(risk_budget, 2)
         checks["max_quantity_by_risk"] = round(max_by_risk, 6)
         if quantity > max_by_risk:
