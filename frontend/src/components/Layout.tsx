@@ -73,6 +73,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Paper Trading",
     items: [
+      { to: "/live", label: "Live", icon: Activity },
       { to: "/autopilot", label: "Autopilot", icon: Bot },
       { to: "/portfolio", label: "Portfolio", icon: Wallet },
       { to: "/positions", label: "Positions", icon: Briefcase },

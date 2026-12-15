@@ -82,6 +82,10 @@ DEFAULT_SETTINGS = {
     "ollama_model": settings.ollama_model,
     "fast_mode": {"think": False, "num_predict": 128, "temperature": 0.1, "timeout_s": 12},
     "deep_mode": {"think": True, "num_predict": 1024, "temperature": 1.0, "timeout_s": 90},
+    # The Judge model: local Ollama by default. Claude (via the signed-in
+    # `claude` CLI) is chosen in Settings; if unavailable the Judge falls back
+    # to its deterministic rules.
+    "judge_ai": {"provider": "ollama", "claude_model": "opus"},
     "default_market": "US",
     "default_timeframe": "1d",
     "watchlist": ["AAPL", "NVDA", "MSFT", "TSLA", "BTC-USD"],

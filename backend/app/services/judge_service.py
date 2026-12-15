@@ -125,6 +125,76 @@ def decay_weight(
     return 0.5 ** (age_days / half_life_days)
 
 
+JUDGE_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "decision": {"type": "string", "enum": list(VALID_DECISION_STATES)},
+        "reason": {"type": "string"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "supporting_evidence": {"type": "array", "items": {"type": "string"}},
+        "contradicting_evidence": {"type": "array", "items": {"type": "string"}},
+        "historical_failure_match": {"type": "boolean"},
+    },
+    "required": [
+        "decision",
+        "reason",
+        "confidence",
+        "supporting_evidence",
+        "contradicting_evidence",
+        "historical_failure_match",
+    ],
+    "additionalProperties": False,
+}
+
+JUDGE_AI_SETTING = "judge_ai"
+JUDGE_PROVIDERS = ("ollama", "claude")
+
+
+async def judge_model_choice(session: AsyncSession) -> tuple[str, str]:
+    """Return (provider, claude_model) from settings; defaults to local Ollama."""
+    from app.ai.claude_cli import CLAUDE_MODELS
+    from app.models.entities import Setting
+
+    row = await session.scalar(select(Setting).where(Setting.key == JUDGE_AI_SETTING))
+    value = row.value if row and isinstance(row.value, dict) else {}
+    provider = value.get("provider") if value.get("provider") in JUDGE_PROVIDERS else "ollama"
+    model = value.get("claude_model") if value.get("claude_model") in CLAUDE_MODELS else "sonnet"
+    return provider, model
+
+
+async def _log_claude_call(
+    model: str,
+    started: datetime,
+    *,
+    duration_ms: int | None = None,
+    output_tokens: int = 0,
+    input_tokens: int = 0,
+    error: str = "",
+) -> None:
+    """Record a Claude call in the same inference log the Ollama client uses."""
+    from app.database.session import SessionLocal
+    from app.models.entities import InferenceLog
+
+    if duration_ms is None:
+        duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
+    try:
+        async with SessionLocal() as log_session:
+            log_session.add(
+                InferenceLog(
+                    mode="CLAUDE",
+                    model=model[:80],
+                    prompt_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    duration_ms=duration_ms,
+                    status="ERROR" if error else "OK",
+                    error=error[:500],
+                )
+            )
+            await log_session.commit()
+    except Exception as exc:  # telemetry must never break the Judge
+        logger.debug("Claude inference log write failed: %s", exc)
+
+
 def judge_inputs_from_report(
     report: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -793,29 +863,14 @@ class MasterTradeJudge:
         )
 
         llm_data: dict[str, Any] | None = None
+        user_content = (
+            f"FACTS:\n{facts}\n\n"
+            f"DETERMINISTIC VERDICT: {fallback['decision']}\n"
+            f"DETERMINISTIC REASON: {fallback['reason']}"
+        )
         try:
-            from app.ai.ollama import ollama_client
-
-            result = await ollama_client.chat(
-                [
-                    {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"FACTS:\n{facts}\n\n"
-                            f"DETERMINISTIC VERDICT: {fallback['decision']}\n"
-                            f"DETERMINISTIC REASON: {fallback['reason']}"
-                        ),
-                    },
-                ],
-                # Structured output, no hidden reasoning: thinking mode spent the
-                # whole token budget on reasoning and returned empty content.
-                mode="FAST",
-                json_mode=True,
-                num_predict=JUDGE_LLM_MAX_TOKENS,
-                timeout_s=JUDGE_LLM_TIMEOUT_S,
-            )
-            parsed = self._parse_judge_json(result.content or "{}")
+            raw = await self._ask_judge_model(user_content)
+            parsed = self._parse_judge_json(raw or "{}")
             if not parsed.get("parse_error"):
                 llm_data = parsed
         except Exception as exc:  # LLM failure must never approve anything
@@ -873,6 +928,51 @@ class MasterTradeJudge:
         )
 
         return self._apply_failure_pattern(decision, failure_pattern)
+
+    async def _ask_judge_model(self, user_content: str) -> str:
+        """Ask the configured model (Ollama or Claude) for the Judge JSON.
+
+        Returns the raw JSON text; ``_parse_judge_json`` validates it either way.
+        """
+        provider, claude_model = await judge_model_choice(self.session)
+        if provider == "claude":
+            from app.ai.claude_cli import claude_cli
+
+            started = datetime.now(timezone.utc)
+            try:
+                result = await claude_cli.structured(
+                    system=JUDGE_SYSTEM_PROMPT,
+                    prompt=user_content,
+                    schema=JUDGE_OUTPUT_SCHEMA,
+                    model=claude_model,
+                )
+            except Exception as exc:
+                await _log_claude_call(claude_model, started, error=str(exc))
+                raise
+            await _log_claude_call(
+                result.model,
+                started,
+                duration_ms=result.duration_ms,
+                output_tokens=result.output_tokens,
+                input_tokens=result.input_tokens,
+            )
+            return json.dumps(result.output)
+
+        from app.ai.ollama import ollama_client
+
+        result = await ollama_client.chat(
+            [
+                {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+            # Structured output, no hidden reasoning: thinking mode spent the
+            # whole token budget on reasoning and returned empty content.
+            mode="FAST",
+            json_mode=True,
+            num_predict=JUDGE_LLM_MAX_TOKENS,
+            timeout_s=JUDGE_LLM_TIMEOUT_S,
+        )
+        return result.content or "{}"
 
     def _parse_judge_json(self, json_str: str) -> dict[str, Any]:
         """Parse and strictly validate the Judge's JSON output.
