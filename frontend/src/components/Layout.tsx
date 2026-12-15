@@ -4,6 +4,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-do
 import {
   Activity,
   Bell,
+  Bot,
   BrainCircuit,
   Briefcase,
   ChevronRight,
@@ -72,6 +73,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Paper Trading",
     items: [
+      { to: "/autopilot", label: "Autopilot", icon: Bot },
       { to: "/portfolio", label: "Portfolio", icon: Wallet },
       { to: "/positions", label: "Positions", icon: Briefcase },
       { to: "/orders", label: "Orders", icon: ListOrdered },
