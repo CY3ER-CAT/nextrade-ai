@@ -62,9 +62,17 @@ def test_exposure_and_concentration_limits_are_enforced() -> None:
     assert exposure.approved is False
     assert any("exposure" in reason.lower() for reason in exposure.reasons)
 
-    concentration = evaluate_trade(**{**BASE, "symbol_exposure_value": 24_500.0})
+    # An explicit size that breaks the limit is refused, never resized.
+    held = {**BASE, "symbol_exposure_value": 24_500.0}
+    concentration = evaluate_trade(**held, requested_quantity=50)
     assert concentration.approved is False
     assert any("concentration" in reason.lower() for reason in concentration.reasons)
+
+    # An automatic size only fills the room that is left (0.5% of equity here).
+    automatic = evaluate_trade(**held)
+    assert automatic.approved is True
+    assert automatic.checks["concentration_pct"] <= 25.0
+    assert 0 < automatic.suggested_quantity <= 5.0
 
 
 def test_halt_and_position_capacity_are_hard_blocks() -> None:
