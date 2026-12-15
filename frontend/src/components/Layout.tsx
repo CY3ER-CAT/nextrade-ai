@@ -5,6 +5,7 @@ import {
   Activity,
   Bell,
   Bot,
+  Crosshair,
   BrainCircuit,
   Briefcase,
   ChevronRight,
@@ -75,6 +76,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: "/live", label: "Live", icon: Activity },
       { to: "/autopilot", label: "Autopilot", icon: Bot },
+      { to: "/signal-center", label: "Signal Center", icon: Crosshair },
       { to: "/portfolio", label: "Portfolio", icon: Wallet },
       { to: "/positions", label: "Positions", icon: Briefcase },
       { to: "/orders", label: "Orders", icon: ListOrdered },

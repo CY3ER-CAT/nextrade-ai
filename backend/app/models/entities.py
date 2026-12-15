@@ -857,3 +857,36 @@ class TradeLossAnalysis(Base):
     analyzed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
+
+
+class BinarySignal(Base):
+    """A CALL/PUT signal with an expiry, and its measured outcome.
+
+    ``shadow`` signals are recorded and resolved exactly like live ones but are
+    not shown as actionable or alerted (suspended strategies, AI vetoes), so
+    the system keeps learning whether they would have worked.
+    """
+
+    __tablename__ = "binary_signals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(24), index=True)
+    timeframe: Mapped[str] = mapped_column(String(8), index=True)
+    expiry_minutes: Mapped[int] = mapped_column(Integer)
+    direction: Mapped[str] = mapped_column(String(4))  # CALL | PUT
+    strategy: Mapped[str] = mapped_column(String(40), index=True)
+    confidence: Mapped[float] = mapped_column(Float)
+    regime: Mapped[str] = mapped_column(String(16), default="")
+    entry_price: Mapped[float] = mapped_column(Float)
+    entry_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    expiry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    status: Mapped[str] = mapped_column(String(8), default="OPEN", index=True)  # OPEN|WIN|LOSS|TIE|VOID
+    exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    shadow: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    shadow_reason: Mapped[str] = mapped_column(String(160), default="")
+    ai_decision: Mapped[str] = mapped_column(String(16), default="")
+    ai_reason: Mapped[str] = mapped_column(Text, default="")
+    payout_pct: Mapped[float] = mapped_column(Float, default=85.0)
+    features: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

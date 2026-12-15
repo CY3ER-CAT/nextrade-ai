@@ -32,12 +32,12 @@ Risk per trade: 1% (max daily loss 2%, max 5 positions).
 
 | # | Item | Status |
 |---|------|--------|
-| A1 | Assets: forex pairs and crypto from a legitimate data feed; 1m/5m/15m candles | Planned |
-| A2 | CALL / PUT / NO TRADE signals with expiry from the agent ensemble, judged by Claude Opus | Planned |
-| A3 | Outcome tracking: check the real price at expiry, record WIN/LOSS | Planned |
-| A4 | Self-learning: accuracy by asset/timeframe/strategy/regime; auto-suspend strategies below break-even; drift detection | Planned |
-| A5 | Backtest with payout maths (e.g. 85%) and out-of-sample / walk-forward validation | Planned |
-| A6 | Signal Center page + Telegram/Mac alerts; you decide and trade manually | Planned |
+| A1 | Assets: forex pairs and crypto from a legitimate data feed; 1m/5m/15m candles | Done |
+| A2 | CALL / PUT / NO TRADE signals with expiry from a 4-strategy rule ensemble, reviewed (veto only) by Claude Opus | Done |
+| A3 | Outcome tracking: check the real price at expiry, record WIN/LOSS | Done |
+| A4 | Self-learning: accuracy by asset/timeframe/strategy/regime; auto-suspend strategies below break-even; drift detection | Done |
+| A5 | Backtest with payout maths (e.g. 85%) and out-of-sample / walk-forward validation | Done |
+| A6 | Signal Center page + Telegram/Mac alerts; you decide and trade manually | Done |
 
 Break-even for binary options: with payout *p*, the required win rate is
 `1 / (1 + p)` — 54.1% at 85%. A strategy is only shown as "tradeable" when its

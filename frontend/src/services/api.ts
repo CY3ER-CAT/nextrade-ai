@@ -75,6 +75,108 @@ export interface AlertSettings {
   mac_supported: boolean;
 }
 
+export interface BinaryConfig {
+  enabled: boolean;
+  symbols: string[];
+  timeframes: Array<"1m" | "5m" | "15m">;
+  expiry_candles: number;
+  payout_pct: number;
+  ai_review: boolean;
+  ai_max_per_hour: number;
+  alerts: boolean;
+}
+
+export interface BinarySignal {
+  id: number;
+  symbol: string;
+  timeframe: string;
+  expiry_minutes: number;
+  direction: "CALL" | "PUT";
+  strategy: string;
+  confidence: number;
+  regime: string;
+  entry_price: number;
+  entry_time: string;
+  expiry_at: string;
+  status: "OPEN" | "WIN" | "LOSS" | "TIE" | "VOID";
+  exit_price: number | null;
+  resolved_at: string | null;
+  shadow: boolean;
+  shadow_reason: string;
+  ai_decision: string;
+  ai_reason: string;
+  payout_pct: number;
+  features: Record<string, any>;
+}
+
+export interface BinaryStatus {
+  config: BinaryConfig;
+  running: boolean;
+  busy: boolean;
+  ticks: number;
+  last_tick_at: string | null;
+  break_even_pct: number;
+  open: BinarySignal[];
+  log: Array<Record<string, any> & { time: string; kind: string }>;
+  strategies: string[];
+  quotex: { connected: boolean; state: string; reason: string; regulatory_note: string; data_source: string };
+}
+
+export interface RateRow {
+  name: string;
+  signals: number;
+  decided: number;
+  wins: number;
+  win_rate_pct: number | null;
+  win_rate_lower_95_pct: number | null;
+  net_units: number;
+}
+
+export interface BinaryStats {
+  break_even_pct: number;
+  payout_pct: number;
+  live: RateRow;
+  all_rules: RateRow;
+  buckets: Array<RateRow & { symbol: string; timeframe: string; strategy: string; status: string; recent_win_rate_pct: number | null; drift: string | null }>;
+  by_symbol: RateRow[];
+  by_timeframe: RateRow[];
+  by_strategy: RateRow[];
+  by_regime: RateRow[];
+  calibration: RateRow[];
+  ai_review: { approved: RateRow; vetoed: RateRow };
+}
+
+export interface BacktestSummary {
+  signals: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  win_rate_pct: number | null;
+  win_rate_lower_95_pct: number | null;
+  net_units: number;
+  return_per_signal_pct: number | null;
+  worst_losing_streak: number;
+}
+
+export interface BinaryBacktest {
+  symbol: string;
+  timeframe: string;
+  bars: number;
+  first_bar: string | null;
+  last_bar: string | null;
+  payout_pct: number;
+  break_even_pct: number;
+  overall: BacktestSummary;
+  in_sample: BacktestSummary;
+  out_of_sample: BacktestSummary;
+  walk_forward: Array<BacktestSummary & { fold: number; from: string }>;
+  profitable_folds: number;
+  by_strategy: Record<string, BacktestSummary>;
+  by_regime: Record<string, BacktestSummary>;
+  has_edge: boolean;
+  verdict: string;
+}
+
 export interface AutopilotConfig {
   enabled: boolean;
   interval_minutes: number;
@@ -126,6 +228,17 @@ export const api = {
     request<AlertSettings>("/alerts", { method: "PUT", body: JSON.stringify(body) }),
   testAlerts: () => request<{ ok: boolean; results: Record<string, string> }>("/alerts/test", { method: "POST" }),
   findTelegramChat: () => request<AlertSettings>("/alerts/telegram/find-chat", { method: "POST" }),
+  binary: (signal?: AbortSignal) => request<BinaryStatus>("/binary", {}, signal),
+  updateBinary: (body: Partial<Omit<BinaryConfig, "enabled">>) =>
+    request<BinaryStatus>("/binary", { method: "PUT", body: JSON.stringify(body) }),
+  startBinary: () => request<BinaryStatus>("/binary/start", { method: "POST" }),
+  stopBinary: () => request<BinaryStatus>("/binary/stop", { method: "POST" }),
+  scanBinary: () => request<{ created: number[]; resolved: number[]; status: BinaryStatus }>("/binary/scan-once", { method: "POST" }),
+  binarySignals: (limit = 100, signal?: AbortSignal) =>
+    request<{ signals: BinarySignal[] }>(`/binary/signals${query({ limit })}`, {}, signal),
+  binaryStats: (signal?: AbortSignal) => request<BinaryStats>("/binary/stats", {}, signal),
+  binaryBacktest: (body: { symbol: string; timeframe: string; expiry_candles: number; payout_pct: number }) =>
+    request<BinaryBacktest>("/binary/backtest", { method: "POST", body: JSON.stringify(body) }),
   autopilot: (signal?: AbortSignal) => request<AutopilotStatus>("/autopilot", {}, signal),
   updateAutopilot: (payload: Partial<AutopilotConfig>) =>
     request<AutopilotStatus>("/autopilot", { method: "PUT", body: JSON.stringify(payload) }),
