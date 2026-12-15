@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Activity, RefreshCw, Target, TrendingDown, TrendingUp } from "lucide-react";
 import { api } from "../services/api";
 import { useApi } from "../hooks/useApi";
+import { Scorecard } from "../components/Scorecard";
 import { EquityChart, PercentLine } from "../components/charts";
 import {
   Badge,
@@ -47,7 +48,7 @@ export function Performance() {
         description="Metrics are computed only from completed simulated trades and captured equity snapshots. Open positions are excluded from realised statistics."
         actions={
           <>
-            <Link className="btn" to="/trades">Trades</Link>
+            <Link className="btn" to="/live">Closed trades</Link>
             <button className="btn" onClick={() => void performance.refresh()} disabled={performance.refreshing}>
               {performance.refreshing ? <Spinner /> : <RefreshCw size={14} />} Refresh
             </button>
@@ -56,6 +57,8 @@ export function Performance() {
       />
 
       <ErrorNote error={performance.error} onRetry={() => void performance.refresh()} />
+
+      {performance.data?.scorecard ? <Scorecard data={performance.data.scorecard} /> : null}
 
       {performance.data && (
         <>
