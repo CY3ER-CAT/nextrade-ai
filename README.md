@@ -138,6 +138,15 @@ Alerts never block or interrupt trading; a failing channel is only logged.
 API: `GET/PUT /api/v1/alerts`, `POST /api/v1/alerts/test`,
 `POST /api/v1/alerts/telegram/find-chat`.
 
+### Scorecard and real-money readiness
+
+The **Performance** page shows results per strategy and per asset (profit after
+both buy and sell fees) and a **Ready for real money?** panel. Every check must
+pass on paper before connecting a real broker is even considered: at least 30
+closed trades over at least 14 days, net profit above zero, profit factor of at
+least 1.2, and a worst drop (max drawdown) of at most 10%. The thresholds are
+fixed in `backend/app/analytics/scorecard.py` and never adjust themselves.
+
 ### Live screen
 
 **Live** in the sidebar (`/live`) shows every open position with its buy price,

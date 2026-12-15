@@ -499,8 +499,24 @@ async def performance(session: AsyncSession = Depends(get_db)) -> dict[str, Any]
         equity_curve,
         portfolio.initial_balance,
     )
+    from app.analytics.scorecard import scorecard
+
+    card = scorecard(
+        [
+            {
+                "pnl": trade.pnl,
+                "strategy": trade.strategy,
+                "symbol": row["symbol"],
+                "opened_at": trade.opened_at,
+                "closed_at": trade.closed_at,
+            }
+            for trade, row in zip(trades, trade_rows)
+        ],
+        metrics.get("max_drawdown_pct"),
+    )
     return {
         "metrics": metrics,
+        "scorecard": card,
         "statistics": trade_statistics([{"pnl": trade.pnl} for trade in trades]),
         "trades": trade_rows,
         "equity_curve": [

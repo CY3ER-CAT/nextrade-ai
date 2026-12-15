@@ -194,7 +194,11 @@ async def _apply_fill(
             )
             return
         entry = existing.avg_entry
-        realized = (price - entry) * quantity - fees
+        # Fees are a fixed rate on notional, so the buy fees paid for the units
+        # being sold are exactly entry * quantity * rate. Both sides count:
+        # realized P&L is net of the buy and the sell fee.
+        entry_fees = entry * quantity * settings.paper_fee_bps / 10000
+        realized = (price - entry) * quantity - fees - entry_fees
         existing.quantity = round(existing.quantity - quantity, 6)
         portfolio.cash = round(portfolio.cash + notional - fees, 2)
         portfolio.realized_pnl = round(portfolio.realized_pnl + realized, 2)
@@ -228,7 +232,7 @@ async def _apply_fill(
                 entry_price=entry,
                 exit_price=price,
                 pnl=realized,
-                fees=fees,
+                fees=fees + entry_fees,
                 opened_at=existing.opened_at,
                 closed_at=datetime.now(timezone.utc),
                 strategy=strategy_slug,
