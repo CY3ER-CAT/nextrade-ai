@@ -1,23 +1,31 @@
 # Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
-*.egg-info/
+*.py[cod]
+.venv/
 venv/
-.env
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# SQLite
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
-
-# Logs
-logs/
-
-# Frontend build artifacts (keep source, not build)
+# Frontend
+node_modules/
 frontend/dist/
+*.tsbuildinfo
 
-# API docs generated references (keep source)
-docs/*.md.bak
+# Runtime data and logs (local only)
+data/*.db
+data/*.db-*
+data/*.backup*
+*.db.backup*
+logs/
+*.log
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

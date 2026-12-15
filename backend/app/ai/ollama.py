@@ -112,6 +112,8 @@ class OllamaClient:
         self.fast = dict(FAST_PROFILE)
         self.deep = dict(DEEP_PROFILE)
         self._client: httpx.AsyncClient | None = None
+        # An httpx client is bound to the event loop that created it.
+        self._client_loop: asyncio.AbstractEventLoop | None = None
         self._queue = asyncio.Semaphore(1)
         self._pending = 0
         self._metrics: dict[str, Any] = {
@@ -126,7 +128,9 @@ class OllamaClient:
         }
 
     async def client(self) -> httpx.AsyncClient:
-        if self._client is None or self._client.is_closed:
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client.is_closed or self._client_loop is not loop:
+            self._client_loop = loop
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
                 timeout=httpx.Timeout(
@@ -138,8 +142,15 @@ class OllamaClient:
         return self._client
 
     async def close(self) -> None:
-        if self._client and not self._client.is_closed:
-            await self._client.aclose()
+        client, loop = self._client, self._client_loop
+        self._client = None
+        self._client_loop = None
+        if client is None or client.is_closed:
+            return
+        if loop is asyncio.get_running_loop():
+            await client.aclose()
+        # A client from another (finished) loop cannot be closed here; its
+        # connections died with that loop, so dropping the reference is enough.
 
     def configure(self, fast: dict[str, Any] | None = None, deep: dict[str, Any] | None = None) -> None:
         if fast:
