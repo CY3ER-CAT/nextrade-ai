@@ -49,7 +49,7 @@ async def analyze_signal(
     14. Apply mode authorization
     15. Record the decision
     """
-    from app.services.judge_service import MasterTradeJudge
+    from app.services.judge_service import MasterTradeJudge, judge_inputs_from_report
 
     if direction not in ("BUY", "SELL"):
         raise HTTPException(status_code=400, detail="direction must be BUY or SELL")
@@ -72,23 +72,7 @@ async def analyze_signal(
             status_code=503,
             detail="No real agent outputs are available; Judge analysis is blocked.",
         )
-    market_data = {
-        "volume": report.get("volume") or {},
-        "indicators": report.get("indicators") or {},
-    }
-    sentiment = report.get("sentiment") or {}
-    news_sentiment = {
-        "sentiment_label": (
-            sentiment.get("label")
-            or sentiment.get("sentiment_label")
-            or "neutral"
-        ),
-        "sentiment_score": sentiment.get(
-            "score", sentiment.get("sentiment_score", 0.0)
-        ),
-        "sample_size": sentiment.get("sample_size", 0),
-        "headlines": sentiment.get("headlines") or [],
-    }
+    market_data, news_sentiment = judge_inputs_from_report(report)
 
     judge = MasterTradeJudge(session)
 

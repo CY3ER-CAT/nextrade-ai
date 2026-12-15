@@ -49,6 +49,40 @@ function query(params: Record<string, string | number | boolean | undefined | nu
   return suffix ? `?${suffix}` : "";
 }
 
+export interface AutopilotConfig {
+  enabled: boolean;
+  interval_minutes: number;
+  timeframe: string;
+  use_ai_judge: boolean;
+  max_quote_age_minutes: number;
+}
+
+export interface AutopilotLogEntry {
+  time: string;
+  kind: "entry" | "exit" | "cycle";
+  [key: string]: any;
+}
+
+export interface AutopilotReport {
+  started_at: string;
+  finished_at: string | null;
+  skipped: string | null;
+  entries: Record<string, any>[];
+  exits: Record<string, any>[];
+  decisions: Record<string, any>[];
+  errors: string[];
+}
+
+export interface AutopilotStatus {
+  config: AutopilotConfig;
+  running: boolean;
+  cycles: number;
+  last_report: AutopilotReport | null;
+  last_error: string | null;
+  log: AutopilotLogEntry[];
+  paper_only: boolean;
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
   post: <T>(path: string, body?: unknown) =>
@@ -57,6 +91,13 @@ export const api = {
     request<T>(path, { method: "PUT", body: body === undefined ? undefined : JSON.stringify(body) }),
   delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
 
+  autopilot: (signal?: AbortSignal) => request<AutopilotStatus>("/autopilot", {}, signal),
+  updateAutopilot: (payload: Partial<AutopilotConfig>) =>
+    request<AutopilotStatus>("/autopilot", { method: "PUT", body: JSON.stringify(payload) }),
+  startAutopilot: () => request<AutopilotStatus>("/autopilot/start", { method: "POST" }),
+  stopAutopilot: () => request<AutopilotStatus>("/autopilot/stop", { method: "POST" }),
+  runAutopilotOnce: () =>
+    request<AutopilotStatus & { report: AutopilotReport }>("/autopilot/run-once", { method: "POST" }),
   dashboard: (signal?: AbortSignal) => request<import("../types").Dashboard>("/dashboard", {}, signal),
   markets: (params: Record<string, any> = {}, signal?: AbortSignal) =>
     request<{

@@ -12,6 +12,7 @@ const Agents = lazy(() => import("./pages/Agents").then((m) => ({ default: m.Age
 const Portfolio = lazy(() => import("./pages/Portfolio").then((m) => ({ default: m.Portfolio })));
 const Positions = lazy(() => import("./pages/Positions").then((m) => ({ default: m.Positions })));
 const Orders = lazy(() => import("./pages/Orders").then((m) => ({ default: m.Orders })));
+const Autopilot = lazy(() => import("./pages/Autopilot").then((m) => ({ default: m.Autopilot })));
 const PaperDesk = lazy(() => import("./pages/PaperDesk").then((m) => ({ default: m.PaperDesk })));
 const Risk = lazy(() => import("./pages/Risk").then((m) => ({ default: m.Risk })));
 const Backtesting = lazy(() => import("./pages/Backtesting").then((m) => ({ default: m.Backtesting })));
@@ -51,6 +52,7 @@ export function App() {
         <Route path="portfolio" element={<Portfolio />} />
         <Route path="positions" element={<Positions />} />
         <Route path="orders" element={<Orders />} />
+        <Route path="autopilot" element={<Autopilot />} />
         <Route path="paper" element={<PaperDesk />} />
         <Route path="risk" element={<Risk />} />
         <Route path="backtesting" element={<Backtesting />} />

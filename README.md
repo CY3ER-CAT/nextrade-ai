@@ -87,6 +87,33 @@ Then open **http://127.0.0.1:8000/**. API routes remain under `/api/v1`, WebSock
 
 ---
 
+## Autopilot (automatic paper trading)
+
+Open **Autopilot** in the sidebar (`/autopilot`) and press **Start**. Every cycle
+(default 15 minutes) it:
+
+1. **Sells automatically** any open position whose live price has reached its
+   stop-loss or take-profit.
+2. **Scans the watchlist.** Each symbol without an open position runs through the
+   full 20-agent analysis. An approved **BUY** signal goes to the Master Trade Judge
+   (the local Ollama model explains the decision and may only add caution) and then
+   to the risk engine, which sizes the position. A simulated order is placed only if
+   both approve.
+
+Safeguards: simulated money only; long-only (SELL signals are skipped, never
+shorted); demo or stale quotes (default older than 30 minutes, e.g. market closed)
+never fill; the risk engine's daily-loss, position-size and open-position limits
+apply; **Halt** on the Risk page stops all autopilot activity; every action is
+written to the audit log. The on/off state is saved and resumes after a restart.
+
+API: `GET/PUT /api/v1/autopilot`, `POST /api/v1/autopilot/start`, `/stop`, `/run-once`.
+
+> The autopilot does not make a strategy profitable. Let it run on paper for
+> weeks and judge it by win rate, profit after fees and worst drawdown before
+> considering anything else.
+
+---
+
 ## The 20 agents
 
 | ID | Agent | Profile |
