@@ -233,6 +233,8 @@ export interface Trade {
   opened_at: string;
   closed_at: string;
   strategy: string;
+  timeframe: string | null;
+  exit_reason: string;
   is_simulated: boolean;
 }
 

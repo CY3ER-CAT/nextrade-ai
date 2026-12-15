@@ -114,6 +114,7 @@ async def test_sells_when_stop_loss_is_hit(db_session, monkeypatch) -> None:
     assert trade.pnl < 0
     assert trade.strategy == "ema-crossover"
     assert trade.timeframe == "1d"
+    assert trade.notes.startswith("autopilot exit: stop-loss hit")
 
 
 @pytest.mark.asyncio

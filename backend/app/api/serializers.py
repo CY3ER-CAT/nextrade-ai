@@ -146,6 +146,8 @@ def trade_dict(trade: Trade, instrument: Instrument | None) -> dict[str, Any]:
         "opened_at": iso(trade.opened_at),
         "closed_at": iso(trade.closed_at),
         "strategy": trade.strategy,
+        "timeframe": trade.timeframe,
+        "exit_reason": trade.notes or "",
         "is_simulated": trade.is_simulated,
     }
 

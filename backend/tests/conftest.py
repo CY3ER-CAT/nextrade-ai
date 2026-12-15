@@ -72,3 +72,22 @@ def client():
 
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture(autouse=True)
+def _no_live_models(monkeypatch):
+    """Tests never call a real model: unmocked calls behave as "AI unavailable".
+
+    Tests that exercise the model path replace these with their own fakes.
+    """
+    from app.ai.claude_cli import ClaudeCliError, claude_cli
+    from app.ai.ollama import ollama_client
+
+    async def ollama_unavailable(*_args, **_kwargs):
+        raise RuntimeError("live Ollama is disabled in tests")
+
+    async def claude_unavailable(*_args, **_kwargs):
+        raise ClaudeCliError("live Claude is disabled in tests")
+
+    monkeypatch.setattr(ollama_client, "chat", ollama_unavailable)
+    monkeypatch.setattr(claude_cli, "structured", claude_unavailable)

@@ -96,7 +96,7 @@ Open **Autopilot** in the sidebar (`/autopilot`) and press **Start**. Every cycl
    stop-loss or take-profit.
 2. **Scans the watchlist.** Each symbol without an open position runs through the
    full 20-agent analysis. An approved **BUY** signal goes to the Master Trade Judge
-   (the local Ollama model explains the decision and may only add caution) and then
+   (an AI model explains the decision and may only add caution) and then
    to the risk engine, which sizes the position. A simulated order is placed only if
    both approve.
 
@@ -107,6 +107,30 @@ apply; **Halt** on the Risk page stops all autopilot activity; every action is
 written to the audit log. The on/off state is saved and resumes after a restart.
 
 API: `GET/PUT /api/v1/autopilot`, `POST /api/v1/autopilot/start`, `/stop`, `/run-once`.
+
+### Judge AI model: Ollama or Claude
+
+The Judge can ask either the local Ollama model (free, default) or **Claude**.
+Claude runs through the `claude` command already signed in on this Mac, so a
+Claude Pro/Max plan works without an API key; each check counts toward the
+plan's usage limit. Choose the provider and model (Opus, Sonnet, Haiku) in the
+**Judge AI model** card on the Autopilot page and press **Test connection**.
+
+Each call is one locked-down request: no tools, no MCP servers, no settings
+files, no saved session, a JSON schema for the answer, and a 120-second
+timeout. If Claude fails or the limit is reached, the Judge falls back to its
+deterministic rules. Calls appear in the inference log as mode `CLAUDE`.
+Set `CLAUDE_CLI_PATH` if `claude` is not on the backend's `PATH`.
+
+API: `GET/PUT /api/v1/ai/judge-model`, `POST /api/v1/ai/judge-model/test`.
+
+### Live screen
+
+**Live** in the sidebar (`/live`) shows every open position with its buy price,
+current price and value, profit/loss, and the two automatic sell prices
+(stop-loss and target) with how far away each is. It refreshes every 5 seconds;
+quotes are delayed and refreshed about every 20 seconds. Closed trades show the
+buy price, sell price, result and why the position was sold.
 
 > The autopilot does not make a strategy profitable. Let it run on paper for
 > weeks and judge it by win rate, profit after fees and worst drawdown before

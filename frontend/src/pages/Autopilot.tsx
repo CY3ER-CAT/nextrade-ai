@@ -4,6 +4,7 @@ import { Bot, Pause, Play, RefreshCw, Zap } from "lucide-react";
 import { api } from "../services/api";
 import type { AutopilotLogEntry, AutopilotStatus } from "../services/api";
 import { useApi } from "../hooks/useApi";
+import { JudgeModelCard } from "../components/JudgeModelCard";
 import { useApp } from "../state/AppState";
 import { Badge, Card, CardHead, EmptyState, ErrorNote, Field, InlineStat, PageHeader, Spinner } from "../components/ui";
 import { dateTime, money, timeAgo } from "../lib/format";
@@ -129,7 +130,7 @@ export function Autopilot() {
                 ))}
               </select>
             </Field>
-            <Field label="AI Judge (local Ollama model)" hint="The AI can only add caution; it can never approve a trade on its own.">
+            <Field label="AI Judge" hint="Model chosen in the Judge AI model card below. It can only add caution.">
               <select className="select" value={useAi ? "on" : "off"} onChange={(event) => setUseAi(event.target.value === "on")}>
                 <option value="on">On: AI explains every decision</option>
                 <option value="off">Off: rules only (faster)</option>
@@ -191,11 +192,15 @@ export function Autopilot() {
         </Card>
       </div>
 
+      <div style={{ marginTop: 14 }}>
+        <JudgeModelCard />
+      </div>
+
       <Card style={{ marginTop: 14 }}>
         <CardHead
           title="Activity log"
           subtitle="Every automatic buy, sell and cycle (also recorded in the audit log)"
-          action={<Link className="btn btn-sm" to="/positions">Open positions</Link>}
+          action={<Link className="btn btn-sm" to="/live">Live positions</Link>}
         />
         {log.length === 0 ? (
           <EmptyState icon={Bot} title="Nothing yet" message="Activity appears here as the autopilot runs." />

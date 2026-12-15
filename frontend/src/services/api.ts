@@ -49,6 +49,24 @@ function query(params: Record<string, string | number | boolean | undefined | nu
   return suffix ? `?${suffix}` : "";
 }
 
+export type ClaudeModel = "opus" | "sonnet" | "haiku";
+
+export interface JudgeModel {
+  provider: "ollama" | "claude";
+  claude_model: ClaudeModel;
+  claude: { available: boolean; path?: string; version?: string; reason?: string };
+}
+
+export interface JudgeModelTest {
+  ok: boolean;
+  provider: string;
+  claude_model: string;
+  duration_ms?: number;
+  decision?: string;
+  reason?: string;
+  error?: string;
+}
+
 export interface AutopilotConfig {
   enabled: boolean;
   interval_minutes: number;
@@ -91,6 +109,10 @@ export const api = {
     request<T>(path, { method: "PUT", body: body === undefined ? undefined : JSON.stringify(body) }),
   delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
 
+  judgeModel: (signal?: AbortSignal) => request<JudgeModel>("/ai/judge-model", {}, signal),
+  setJudgeModel: (body: { provider: JudgeModel["provider"]; claude_model: ClaudeModel }) =>
+    request<JudgeModel>("/ai/judge-model", { method: "PUT", body: JSON.stringify(body) }),
+  testJudgeModel: () => request<JudgeModelTest>("/ai/judge-model/test", { method: "POST" }),
   autopilot: (signal?: AbortSignal) => request<AutopilotStatus>("/autopilot", {}, signal),
   updateAutopilot: (payload: Partial<AutopilotConfig>) =>
     request<AutopilotStatus>("/autopilot", { method: "PUT", body: JSON.stringify(payload) }),

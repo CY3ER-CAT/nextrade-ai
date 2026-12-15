@@ -233,7 +233,8 @@ async def _apply_fill(
                 closed_at=datetime.now(timezone.utc),
                 strategy=strategy_slug,
                 timeframe=trade_timeframe,
-                notes="Simulated paper trade",
+                # Why the position was closed (e.g. "autopilot exit: stop-loss hit").
+                notes=order.reason or "Simulated paper trade",
                 is_simulated=True,
             )
             session.add(trade)
