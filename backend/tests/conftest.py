@@ -91,3 +91,21 @@ def _no_live_models(monkeypatch):
 
     monkeypatch.setattr(ollama_client, "chat", ollama_unavailable)
     monkeypatch.setattr(claude_cli, "structured", claude_unavailable)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_alerts(monkeypatch):
+    """Tests never pop up Mac notifications or message Telegram."""
+    from app.services import notifier as notifier_module
+
+    sent: list[tuple[str, str, str]] = []
+
+    async def fake_mac(title, message):
+        sent.append(("mac", title, message))
+
+    async def fake_telegram(token, chat_id, text):
+        sent.append(("telegram", chat_id, text))
+
+    monkeypatch.setattr(notifier_module, "send_mac", fake_mac)
+    monkeypatch.setattr(notifier_module, "send_telegram", fake_telegram)
+    return sent

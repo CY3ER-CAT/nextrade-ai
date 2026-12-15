@@ -119,6 +119,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // analysis_complete already carries the signal, so the paired
         // signal_update event would create a duplicate toast.
         if (type === "signal_update") return;
+        // Autopilot buys/sells arrive twice: as autopilot_* and as a readable
+        // "alert" (sent for filled orders). Show the alert only.
+        if (type === "autopilot_entry" || type === "autopilot_exit") return;
+        if (type === "alert") {
+          const title = String(payload.title ?? "Alert");
+          const tone = title.includes(" sold ") && String(payload.message ?? "").includes("Result: -") ? "negative" : "positive";
+          push(title, String(payload.message ?? ""), tone, "alerts");
+          return;
+        }
         const channel = String(payload.channel ?? "stream");
         const label =
           type === "signal_update"

@@ -124,6 +124,20 @@ Set `CLAUDE_CLI_PATH` if `claude` is not on the backend's `PATH`.
 
 API: `GET/PUT /api/v1/ai/judge-model`, `POST /api/v1/ai/judge-model/test`.
 
+### Alerts
+
+Every filled autopilot buy and sell sends an alert: a dashboard toast (always),
+a Mac notification (on by default), and optionally a Telegram message. Set them
+up in the **Alerts** card on the Autopilot page and press **Send test alert**.
+
+Telegram: message **@BotFather**, send `/newbot`, paste the bot token in the
+card and save, send your bot any message, then press **Find** to fill the chat
+id. The token is stored as a secret and is never returned by the API.
+Alerts never block or interrupt trading; a failing channel is only logged.
+
+API: `GET/PUT /api/v1/alerts`, `POST /api/v1/alerts/test`,
+`POST /api/v1/alerts/telegram/find-chat`.
+
 ### Live screen
 
 **Live** in the sidebar (`/live`) shows every open position with its buy price,

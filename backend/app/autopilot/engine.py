@@ -311,6 +311,9 @@ class Autopilot:
         if reason is None:
             return
 
+        # Read before the sell: the simulator updates/closes the position.
+        bought_at = position.avg_entry
+        quantity = position.quantity
         order = await submit_order(
             session,
             portfolio=portfolio,
@@ -326,6 +329,10 @@ class Autopilot:
             "order_id": order.id,
             "status": order.status,
             "price": order.fill_price,
+            "bought_at": bought_at,
+            "quantity": quantity,
+            # Gross result before fees; the closed trade records the exact P&L.
+            "pnl": round((order.fill_price - bought_at) * quantity, 2) if order.fill_price else None,
             "reason": reason,
         }
         report.exits.append(exit_info)
@@ -341,6 +348,7 @@ class Autopilot:
         await session.commit()
         self._record("exit", **exit_info)
         await self._publish({"type": "autopilot_exit", **exit_info})
+        await self._alert_exit(session, exit_info)
 
     async def _find_entries(
         self, session: AsyncSession, portfolio: Any, config: AutopilotConfig, report: CycleReport
@@ -514,6 +522,35 @@ class Autopilot:
         report.entries.append(entry_info)
         self._record("entry", **entry_info)
         await self._publish({"type": "autopilot_entry", **entry_info})
+        await self._alert_entry(session, entry_info)
+
+    async def _alert_entry(self, session: AsyncSession, info: dict[str, Any]) -> None:
+        from app.services.notifier import notifier
+
+        if info["status"] != "FILLED":
+            return
+        stop = f"${info['stop_loss']:,.2f}" if info.get("stop_loss") else "none"
+        target = f"${info['take_profit']:,.2f}" if info.get("take_profit") else "none"
+        await notifier.notify(
+            f"NEXTRADE bought {info['symbol']}",
+            f"{info['quantity']:g} at ${info['price']:,.2f} (paper). "
+            f"Auto-sell at stop {stop} or target {target}. Strategy: {info['strategy']}.",
+            session=session,
+        )
+
+    async def _alert_exit(self, session: AsyncSession, info: dict[str, Any]) -> None:
+        from app.services.notifier import notifier
+
+        if info["status"] != "FILLED":
+            return
+        pnl = info.get("pnl")
+        result = f" Result: {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} before fees." if pnl is not None else ""
+        await notifier.notify(
+            f"NEXTRADE sold {info['symbol']}",
+            f"{info['quantity']:g} at ${info['price']:,.2f} (paper), bought at ${info['bought_at']:,.2f}. "
+            f"Why: {info['reason']}.{result}",
+            session=session,
+        )
 
     async def _publish(self, payload: dict[str, Any]) -> None:
         from app.services.events import events

@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent_routes, ai_routes, autopilot_routes, core_routes, market_routes, trading_routes, ws_routes
+from app.api import agent_routes, ai_routes, alerts_routes, autopilot_routes, core_routes, market_routes, trading_routes, ws_routes
 from app.core.config import PROJECT_ROOT, settings
 from app.core.logging import configure_logging, get_logger
 from app.database.seed import seed_database
@@ -73,6 +73,9 @@ async def lifespan(app: FastAPI):
         with contextlib.suppress(asyncio.CancelledError):
             await task
         await autopilot.stop()
+        from app.services.notifier import notifier
+
+        await notifier.drain()
         await ollama_client.close()
         from app.market_data.service import market_data
 
@@ -105,6 +108,7 @@ app.include_router(market_routes.router, prefix=settings.api_prefix)
 app.include_router(ai_routes.router, prefix=settings.api_prefix)
 app.include_router(agent_routes.router, prefix=settings.api_prefix)
 app.include_router(autopilot_routes.router, prefix=settings.api_prefix)
+app.include_router(alerts_routes.router, prefix=settings.api_prefix)
 app.include_router(trading_routes.router, prefix=settings.api_prefix)
 app.include_router(ws_routes.router)
 app.include_router(ws_routes.router, prefix=settings.api_prefix)
