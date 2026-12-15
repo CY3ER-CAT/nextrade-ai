@@ -743,6 +743,8 @@ async def test_f14_manual_buy_blocked_when_judge_rejects(db_session) -> None:
         # Note: per the code logic, recommended_action is "WAIT" when decision is "REJECTED".
         assert decision == "REJECTED"
         assert "Stop-loss must be below" in result["reason"]
+
+
 @pytest.mark.asyncio
 async def test_f14_signal_judge_rejection_blocks(db_session) -> None:
     """Signal path Judge gate test.
@@ -776,6 +778,9 @@ async def test_f14_signal_judge_rejection_blocks(db_session) -> None:
         decision = result["decision"]
         assert decision == "REJECTED"
         assert "Stop-loss must be below" in result["reason"]
+
+
+@pytest.mark.asyncio
 async def test_stress_s1_single_loss_no_blacklist(db_session) -> None:
     """Scenario 1 (MASTER_JUDGE_STRESS_TEST.md): First losing trade → no blacklist."""
     from app.models.entities import JudgeStrategyHealth

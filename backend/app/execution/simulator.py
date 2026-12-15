@@ -100,6 +100,7 @@ async def submit_order(
     risk_decision: RiskDecision | None = None,
     reason: str = "",
     is_demo: bool = False,
+    timeframe: str | None = None,
 ) -> Order:
     side = side.upper()
     order_type = order_type.upper()
@@ -122,6 +123,7 @@ async def submit_order(
         status="PENDING",
         reason=reason,
         is_simulated=True,
+        timeframe=timeframe,
     )
     session.add(order)
     await session.flush()
@@ -217,6 +219,7 @@ async def _apply_fill(
             )
             if entry_order is not None and entry_order.reason:
                 strategy_slug = entry_order.reason
+            trade_timeframe = entry_order.timeframe if entry_order is not None else None
             trade = Trade(
                 portfolio_id=portfolio.id,
                 instrument_id=instrument.id,
@@ -229,6 +232,7 @@ async def _apply_fill(
                 opened_at=existing.opened_at,
                 closed_at=datetime.now(timezone.utc),
                 strategy=strategy_slug,
+                timeframe=trade_timeframe,
                 notes="Simulated paper trade",
                 is_simulated=True,
             )
@@ -246,6 +250,8 @@ async def _apply_fill(
                     exit_price=price,
                     pnl=realized,
                     strategy_slug=strategy_slug,
+                    # Learning buckets need a timeframe; manual trades use the default.
+                    timeframe=trade_timeframe or "1d",
                 )
             except Exception:
                 logger.exception(
