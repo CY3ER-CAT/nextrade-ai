@@ -30,7 +30,7 @@ vi.mock("../services/api", () => ({
       break_even_pct: 54.05, payout_pct: 85, live: row, all_rules: row,
       buckets: [{ ...row, symbol: "EURUSD=X", timeframe: "5m", strategy: "trend_pullback", status: "LEARNING", recent_win_rate_pct: 50, drift: null }],
       by_symbol: [row], by_timeframe: [row], by_strategy: [row], by_regime: [row], calibration: [row],
-      ai_review: { approved: row, vetoed: row },
+      ai_review: { approved: { ...row, name: "take" }, vetoed: { ...row, name: "no trade" } },
     })),
     binaryBacktest: vi.fn(async () => ({
       symbol: "EURUSD=X", timeframe: "5m", bars: 1000, first_bar: null, last_bar: null, payout_pct: 85, break_even_pct: 54.05,

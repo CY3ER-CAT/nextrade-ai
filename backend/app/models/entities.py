@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.types import TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -24,6 +25,27 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class UTCDateTime(TypeDecorator):
+    """Timestamps are UTC going in and coming out.
+
+    SQLite drops the timezone, so plain columns came back naive and the browser
+    showed them as local time.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Any) -> datetime | None:
+        if value is None:
+            return None
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+    def process_result_value(self, value: datetime | None, dialect: Any) -> datetime | None:
+        if value is None or value.tzinfo:
+            return value
+        return value.replace(tzinfo=timezone.utc)
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -31,7 +53,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(120), default="Local Trader")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class Setting(Base):
@@ -42,7 +64,7 @@ class Setting(Base):
     value: Mapped[Any] = mapped_column(JSON)
     is_secret: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        UTCDateTime, default=utcnow, onupdate=utcnow
     )
 
 
@@ -59,7 +81,7 @@ class Instrument(Base):
     provider_symbol: Mapped[str] = mapped_column(String(32))
     sector: Mapped[str] = mapped_column(String(80), default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     candles: Mapped[list["Candle"]] = relationship(back_populates="instrument")
 
@@ -71,7 +93,7 @@ class MarketProvider(Base):
     name: Mapped[str] = mapped_column(String(64), unique=True)
     kind: Mapped[str] = mapped_column(String(32), default="market_data")
     status: Mapped[str] = mapped_column(String(20), default="unknown")
-    last_checked: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_checked: Mapped[datetime | None] = mapped_column(UTCDateTime)
     notes: Mapped[str] = mapped_column(Text, default="")
 
 
@@ -85,7 +107,7 @@ class Candle(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"))
     timeframe: Mapped[str] = mapped_column(String(8), index=True)
-    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    timestamp: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     open: Mapped[float] = mapped_column(Float)
     high: Mapped[float] = mapped_column(Float)
     low: Mapped[float] = mapped_column(Float)
@@ -110,7 +132,7 @@ class MarketSnapshot(Base):
     source: Mapped[str] = mapped_column(String(40), default="yahoo")
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
     freshness_seconds: Mapped[int] = mapped_column(Integer, default=0)
-    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    captured_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class Watchlist(Base):
@@ -120,7 +142,7 @@ class Watchlist(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     instrument: Mapped["Instrument"] = relationship()
 
@@ -136,13 +158,13 @@ class NewsItem(Base):
     headline: Mapped[str] = mapped_column(String(500), index=True)
     url: Mapped[str] = mapped_column(String(1000), default="")
     source: Mapped[str] = mapped_column(String(120), default="")
-    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    published_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     summary: Mapped[str] = mapped_column(Text, default="")
     relevance: Mapped[float] = mapped_column(Float, default=0)
     sentiment: Mapped[str] = mapped_column(String(16), default="neutral")
     sentiment_score: Mapped[float] = mapped_column(Float, default=0)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     instrument: Mapped["Instrument | None"] = relationship()
 
@@ -161,7 +183,7 @@ class SentimentSnapshot(Base):
     score: Mapped[float] = mapped_column(Float, default=0)
     sample_size: Mapped[int] = mapped_column(Integer, default=0)
     source: Mapped[str] = mapped_column(String(80), default="news-lexicon")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class IndicatorResult(Base):
@@ -175,7 +197,7 @@ class IndicatorResult(Base):
     value: Mapped[float | None] = mapped_column(Float, nullable=True)
     signal: Mapped[str] = mapped_column(String(24), default="neutral")
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    calculated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    calculated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class PatternResult(Base):
@@ -190,7 +212,7 @@ class PatternResult(Base):
     direction: Mapped[str] = mapped_column(String(16), default="neutral")
     confidence: Mapped[float] = mapped_column(Float, default=0)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    detected_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class Strategy(Base):
@@ -202,7 +224,7 @@ class Strategy(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     category: Mapped[str] = mapped_column(String(64), default="technical")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     versions: Mapped[list["StrategyVersion"]] = relationship(back_populates="strategy")
 
@@ -219,7 +241,7 @@ class StrategyVersion(Base):
     exit_rules: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     risk_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     is_current: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     strategy: Mapped["Strategy"] = relationship(back_populates="versions")
 
@@ -245,8 +267,8 @@ class Signal(Base):
     patterns: Mapped[list[Any]] = mapped_column(JSON, default=list)
     news_context: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(24), default="inconclusive", index=True)
-    data_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    data_timestamp: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
 
     instrument: Mapped["Instrument"] = relationship()
@@ -265,7 +287,7 @@ class SignalValidation(Base):
     status: Mapped[str] = mapped_column(String(24))
     score: Mapped[float] = mapped_column(Float, default=0)
     reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     signal: Mapped["Signal"] = relationship(back_populates="validations")
 
@@ -285,7 +307,7 @@ class RiskEvaluation(Base):
     position_size: Mapped[float] = mapped_column(Float, default=0)
     risk_amount: Mapped[float] = mapped_column(Float, default=0)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class Portfolio(Base):
@@ -300,10 +322,15 @@ class Portfolio(Base):
     realized_pnl: Mapped[float] = mapped_column(Float, default=0)
     unrealized_pnl: Mapped[float] = mapped_column(Float, default=0)
     day_pnl: Mapped[float] = mapped_column(Float, default=0)
+    # Equity at the start of the current UTC day; day_pnl is measured from it.
+    day_start_equity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    day_start_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    # Highest equity ever marked; NULL until the first mark after upgrading.
+    peak_equity: Mapped[float | None] = mapped_column(Float, nullable=True)
     halted: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        UTCDateTime, default=utcnow, onupdate=utcnow
     )
 
     positions: Mapped[list["Position"]] = relationship(back_populates="portfolio")
@@ -326,9 +353,9 @@ class Position(Base):
     stop_loss: Mapped[float | None] = mapped_column(Float, nullable=True)
     take_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="OPEN")
-    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    opened_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        UTCDateTime, default=utcnow, onupdate=utcnow
     )
 
     portfolio: Mapped["Portfolio"] = relationship(back_populates="positions")
@@ -356,8 +383,8 @@ class Order(Base):
     is_simulated: Mapped[bool] = mapped_column(Boolean, default=True)
     # Timeframe of the signal behind the order; NULL for manual orders.
     timeframe: Mapped[str | None] = mapped_column(String(8), nullable=True)
-    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    filled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitted_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    filled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     instrument: Mapped["Instrument"] = relationship()
     portfolio: Mapped["Portfolio"] = relationship()
@@ -372,7 +399,7 @@ class Execution(Base):
     quantity: Mapped[float] = mapped_column(Float)
     fees: Mapped[float] = mapped_column(Float, default=0)
     slippage: Mapped[float] = mapped_column(Float, default=0)
-    executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    executed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class Trade(Base):
@@ -388,8 +415,8 @@ class Trade(Base):
     exit_price: Mapped[float] = mapped_column(Float)
     pnl: Mapped[float] = mapped_column(Float, default=0)
     fees: Mapped[float] = mapped_column(Float, default=0)
-    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    closed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    opened_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    closed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     strategy: Mapped[str] = mapped_column(String(120), default="")
     # Timeframe of the signal that opened the trade. NULL for trades recorded
     # before this column existed.
@@ -407,16 +434,16 @@ class BacktestRun(Base):
     )
     instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"))
     timeframe: Mapped[str] = mapped_column(String(8), default="1d")
-    start_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    end_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    start_date: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    end_date: Mapped[datetime | None] = mapped_column(UTCDateTime)
     initial_capital: Mapped[float] = mapped_column(Float, default=100000)
     fees_bps: Mapped[float] = mapped_column(Float, default=5)
     slippage_bps: Mapped[float] = mapped_column(Float, default=2)
     status: Mapped[str] = mapped_column(String(16), default="PENDING")
     parameters: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     trades: Mapped[list["BacktestTrade"]] = relationship(
         back_populates="run", cascade="all, delete-orphan"
@@ -429,8 +456,8 @@ class BacktestTrade(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("backtest_runs.id", ondelete="CASCADE"))
     side: Mapped[str] = mapped_column(String(8), default="LONG")
-    entry_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    exit_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    entry_time: Mapped[datetime] = mapped_column(UTCDateTime)
+    exit_time: Mapped[datetime] = mapped_column(UTCDateTime)
     entry_price: Mapped[float] = mapped_column(Float)
     exit_price: Mapped[float] = mapped_column(Float)
     quantity: Mapped[float] = mapped_column(Float)
@@ -451,7 +478,7 @@ class AgentDefinition(Base):
     mode: Mapped[str] = mapped_column(String(8), default="FAST")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     tasks: Mapped[list["AgentTask"]] = relationship(back_populates="agent")
 
@@ -470,10 +497,10 @@ class AgentTask(Base):
     parent_task_id: Mapped[int | None] = mapped_column(
         ForeignKey("agent_tasks.id", ondelete="SET NULL"), nullable=True
     )
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     agent: Mapped["AgentDefinition"] = relationship(back_populates="tasks")
 
@@ -488,7 +515,7 @@ class AgentLog(Base):
     )
     level: Mapped[str] = mapped_column(String(12), default="INFO")
     message: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class InferenceLog(Base):
@@ -506,7 +533,7 @@ class InferenceLog(Base):
     status: Mapped[str] = mapped_column(String(16), default="OK")
     done_reason: Mapped[str] = mapped_column(String(24), default="")
     error: Mapped[str] = mapped_column(Text, default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class SystemAlert(Base):
@@ -518,7 +545,7 @@ class SystemAlert(Base):
     message: Mapped[str] = mapped_column(Text)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     acknowledged: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class AuditRecord(Base):
@@ -530,7 +557,7 @@ class AuditRecord(Base):
     entity: Mapped[str] = mapped_column(String(80))
     entity_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class PortfolioSnapshot(Base):
@@ -544,7 +571,7 @@ class PortfolioSnapshot(Base):
     invested: Mapped[float] = mapped_column(Float, default=0)
     unrealized_pnl: Mapped[float] = mapped_column(Float, default=0)
     realized_pnl: Mapped[float] = mapped_column(Float, default=0)
-    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    captured_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class JudgeDecision(Base):
@@ -570,7 +597,7 @@ class JudgeDecision(Base):
         default="WAITING",
     )  # APPROVED | REJECTED | WAITING | RE_EVALUATE | BLOCKED_BY_RISK
     decision_timestamp: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
+        UTCDateTime, default=utcnow
     )
 
     # Reasons and evidence
@@ -612,7 +639,7 @@ class JudgeDecision(Base):
 
     # Persistence
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
+        UTCDateTime, default=utcnow
     )
 
 
@@ -659,7 +686,7 @@ class JudgeFailurePattern(Base):
     failure_rate: Mapped[float] = mapped_column(Float, default=0.0)
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
     last_triggered_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime, nullable=True
     )
     suspension_status: Mapped[str] = mapped_column(
         String(32), default="ACTIVE"
@@ -667,10 +694,10 @@ class JudgeFailurePattern(Base):
     match_score: Mapped[float] = mapped_column(Float, default=0.0)
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
+        UTCDateTime, default=utcnow
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        UTCDateTime, default=utcnow, onupdate=utcnow
     )
 
 
@@ -723,10 +750,10 @@ class JudgeStrategyHealth(Base):
 
     # Timestamps
     last_updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        UTCDateTime, default=utcnow, onupdate=utcnow
     )
     last_calculated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
+        UTCDateTime, default=utcnow
     )
 
 
@@ -784,7 +811,7 @@ class JudgeLearningRecord(Base):
 
     # Persistence
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
+        UTCDateTime, default=utcnow
     )
 
 
@@ -855,7 +882,7 @@ class TradeLossAnalysis(Base):
 
     # Persistence
     analyzed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
+        UTCDateTime, default=utcnow
     )
 
 
@@ -878,15 +905,15 @@ class BinarySignal(Base):
     confidence: Mapped[float] = mapped_column(Float)
     regime: Mapped[str] = mapped_column(String(16), default="")
     entry_price: Mapped[float] = mapped_column(Float)
-    entry_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    expiry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    entry_time: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    expiry_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     status: Mapped[str] = mapped_column(String(8), default="OPEN", index=True)  # OPEN|WIN|LOSS|TIE|VOID
     exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
-    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     shadow: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     shadow_reason: Mapped[str] = mapped_column(String(160), default="")
     ai_decision: Mapped[str] = mapped_column(String(16), default="")
     ai_reason: Mapped[str] = mapped_column(Text, default="")
     payout_pct: Mapped[float] = mapped_column(Float, default=85.0)
     features: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

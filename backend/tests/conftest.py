@@ -75,6 +75,20 @@ def client():
 
 
 @pytest.fixture(autouse=True)
+def _no_live_market_data(monkeypatch):
+    """Tests never reach Yahoo: unstubbed quotes and candles are labelled DEMO."""
+    from app.market_data.service import market_data
+    from app.market_data.yahoo import YahooFinanceProvider
+
+    async def offline(self):
+        raise RuntimeError("live market data is disabled in tests")
+
+    monkeypatch.setattr(YahooFinanceProvider, "_get_client", offline)
+    market_data.provider._quote_cache.clear()
+    market_data.provider._frame_cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_live_models(monkeypatch):
     """Tests never call a real model: unmocked calls behave as "AI unavailable".
 

@@ -74,7 +74,8 @@ class BinaryConfig:
             for s in (data.get("symbols") if isinstance(data.get("symbols"), list) else default.symbols)
             if SYMBOL_PATTERN.match(str(s).strip().upper())
         ][:12] or default.symbols
-        timeframes = [t for t in (data.get("timeframes") or []) if t in TIMEFRAME_MINUTES] or default.timeframes
+        stored = data.get("timeframes")
+        timeframes = [t for t in (stored if isinstance(stored, list) else []) if t in TIMEFRAME_MINUTES] or default.timeframes
 
         def bounded(name: str, low: float, high: float, cast) -> Any:
             try:

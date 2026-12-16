@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, model_validator
+
+Timeframe = Literal["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1wk"]
 
 
 class AskRequest(BaseModel):
@@ -11,7 +13,7 @@ class AskRequest(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     symbol: str = Field(min_length=1, max_length=20)
-    timeframe: str = "1d"
+    timeframe: Timeframe = "1d"
     deep: bool = True
 
 
@@ -22,18 +24,19 @@ class WatchlistRequest(BaseModel):
 class OrderRequest(BaseModel):
     symbol: str = Field(min_length=1, max_length=20)
     side: Literal["BUY", "SELL"]
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
     order_type: Literal["MARKET", "LIMIT"] = "MARKET"
-    limit_price: float | None = Field(default=None, gt=0)
-    stop_loss: float | None = Field(default=None, gt=0)
-    take_profit: float | None = Field(default=None, gt=0)
+    limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    stop_loss: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    take_profit: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     strategy: str = Field(default="manual", max_length=120)
     confirm_simulation: bool = True
 
-    @field_validator("limit_price")
-    @classmethod
-    def limit_requires_positive(cls, value: float | None) -> float | None:
-        return value
+    @model_validator(mode="after")
+    def limit_orders_need_a_price(self) -> "OrderRequest":
+        if self.order_type == "LIMIT" and self.limit_price is None:
+            raise ValueError("limit_price is required for a LIMIT order")
+        return self
 
 
 class ClosePositionRequest(BaseModel):
@@ -43,8 +46,8 @@ class ClosePositionRequest(BaseModel):
 class BacktestRequest(BaseModel):
     strategy_slug: str
     symbol: str
-    timeframe: str = "1d"
-    initial_capital: float = Field(default=100000, gt=0)
+    timeframe: Timeframe = "1d"
+    initial_capital: float = Field(default=100000, gt=0, allow_inf_nan=False)
     fees_bps: float = Field(default=5, ge=0, le=200)
     slippage_bps: float = Field(default=2, ge=0, le=200)
     risk_per_trade_pct: float = Field(default=1, gt=0, le=10)
@@ -64,17 +67,32 @@ class RiskLimitUpdate(BaseModel):
     max_leverage: float | None = Field(default=None, gt=0, le=10)
 
 
+class ModelProfileUpdate(BaseModel):
+    """Any subset of a profile; an explicit null is refused, not stored."""
+
+    think: bool = False
+    num_predict: int = Field(default=128, ge=16, le=4096)
+    temperature: float = Field(default=0.1, ge=0, le=2)
+    timeout_s: float = Field(default=12, ge=1, le=600)
+
+
+class PaperAccountUpdate(BaseModel):
+    initial_balance: float = Field(default=100000, gt=0, allow_inf_nan=False)
+    fee_bps: float = Field(default=5, ge=0, le=200)
+    slippage_bps: float = Field(default=2, ge=0, le=200)
+
+
 class SettingsUpdate(BaseModel):
-    ollama_endpoint: str | None = None
-    ollama_model: str | None = None
-    fast_mode: dict[str, Any] | None = None
-    deep_mode: dict[str, Any] | None = None
-    default_market: str | None = None
-    default_timeframe: str | None = None
-    theme: str | None = None
-    notifications: dict[str, Any] | None = None
-    risk: dict[str, Any] | None = None
-    paper_account: dict[str, Any] | None = None
+    ollama_endpoint: str | None = Field(default=None, max_length=300, pattern=r"^https?://[^\s]+$")
+    ollama_model: str | None = Field(default=None, min_length=1, max_length=80)
+    fast_mode: ModelProfileUpdate | None = None
+    deep_mode: ModelProfileUpdate | None = None
+    default_market: str | None = Field(default=None, max_length=40)
+    default_timeframe: Timeframe | None = None
+    theme: str | None = Field(default=None, max_length=40)
+    notifications: dict[str, bool] | None = None
+    risk: RiskLimitUpdate | None = None
+    paper_account: PaperAccountUpdate | None = None
     provider_api_keys: dict[str, str] | None = None
 
 
@@ -95,5 +113,5 @@ class HaltRequest(BaseModel):
 
 
 class SignalTradeRequest(BaseModel):
-    quantity: float | None = Field(default=None, gt=0)
+    quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     confirm_simulation: bool = True

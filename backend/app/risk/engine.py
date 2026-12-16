@@ -20,8 +20,10 @@ class RiskLimits:
     @classmethod
     def from_settings(cls, overrides: dict[str, Any] | None = None) -> "RiskLimits":
         values = dict(settings.risk)
-        if overrides:
-            values.update({key: value for key, value in overrides.items() if value is not None})
+        for key, value in (overrides or {}).items():
+            # A malformed stored value must never loosen or disable a limit.
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+                values[key] = value
         return cls(
             max_risk_per_trade_pct=float(values.get("max_risk_per_trade_pct", 1.0)),
             max_daily_loss_pct=float(values.get("max_daily_loss_pct", 2.0)),
@@ -165,8 +167,9 @@ def evaluate_trade(
         quantity = 0.0
     notional = quantity * price
     checks["notional"] = round(notional, 2)
-    if direction == "BUY" and notional > cash:
-        reject(f"Notional {round(notional, 2)} exceeds available cash {round(cash, 2)}.")
+    cost_rate = (settings.paper_fee_bps + settings.paper_slippage_bps) / 10000
+    if direction == "BUY" and notional * (1 + cost_rate) > cash + 0.01:
+        reject(f"Notional {round(notional, 2)} plus costs exceeds available cash {round(cash, 2)}.")
 
     projected_exposure = current_exposure_value + (notional if direction == "BUY" else 0)
     exposure_pct = projected_exposure / equity * 100 if equity > 0 else 0
@@ -204,6 +207,12 @@ def evaluate_trade(
             f"Trade risk {round(risk_pct, 3)}% exceeds the "
             f"{limits.max_risk_per_trade_pct}% per-trade limit."
         )
+
+    if take_profit is not None and (
+        (direction == "BUY" and take_profit <= price) or (direction == "SELL" and take_profit >= price)
+    ):
+        side = "above" if direction == "BUY" else "below"
+        reject(f"Take-profit must be {side} the entry price.")
 
     risk_reward = None
     if take_profit is not None and stop_loss is not None and per_share_risk:

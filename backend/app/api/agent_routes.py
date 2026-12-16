@@ -28,7 +28,7 @@ from app.models.entities import (
     Strategy,
     StrategyVersion,
 )
-from app.schemas.api import AnalyzeRequest, AskRequest, SignalTradeRequest, StrategyCreate
+from app.schemas.api import AnalyzeRequest, AskRequest, SignalTradeRequest, StrategyCreate, Timeframe
 from app.services.events import events
 
 logger = get_logger(__name__)
@@ -509,7 +509,7 @@ async def strategy_detail(slug: str, session: AsyncSession = Depends(get_db)) ->
 async def evaluate_strategy_now(
     slug: str,
     symbol: str,
-    timeframe: str = "1d",
+    timeframe: Timeframe = "1d",
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     strategy = await session.scalar(select(Strategy).where(Strategy.slug == slug))

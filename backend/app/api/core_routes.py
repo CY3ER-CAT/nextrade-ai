@@ -14,6 +14,7 @@ from app.api.serializers import (
     agent_dict,
     instrument_dict,
     iso,
+    live_price,
     news_dict,
     order_dict,
     position_dict,
@@ -90,7 +91,14 @@ async def dashboard(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     )
     watch_instruments = [by_id[item.instrument_id] for item in watchlists if item.instrument_id in by_id]
     index_instruments = [by_symbol[symbol] for symbol in INDEX_SYMBOLS if symbol in by_symbol]
-    quote_targets = {instrument.symbol: instrument for instrument in watch_instruments + instruments[:12] + index_instruments}
+    held_instruments = list(
+        await session.scalars(
+            select(Instrument)
+            .join(Position, Position.instrument_id == Instrument.id)
+            .where(Position.portfolio_id == portfolio.id, Position.status == "OPEN")
+        )
+    )
+    quote_targets = {instrument.symbol: instrument for instrument in watch_instruments + instruments[:12] + index_instruments + held_instruments}
     quotes = await market_data.quotes(list(quote_targets.values()))
 
     positions = list(
@@ -99,8 +107,9 @@ async def dashboard(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         )
     )
     position_rows = [
-        position_dict(position, by_id.get(position.instrument_id), (quotes.get(by_id[position.instrument_id].symbol).price if by_id.get(position.instrument_id) and quotes.get(by_id[position.instrument_id].symbol) else None))
+        position_dict(position, instrument, live_price(quotes.get(instrument.symbol)) if instrument else None)
         for position in positions
+        for instrument in [by_id.get(position.instrument_id)]
     ]
     invested = sum(row["market_value"] for row in position_rows)
     unrealized = sum(row["unrealized_pnl"] for row in position_rows)
@@ -325,7 +334,7 @@ async def audit(session: AsyncSession = Depends(get_db), limit: int = 100) -> di
     from app.models.entities import AuditRecord
 
     records = list(
-        await session.scalars(select(AuditRecord).order_by(AuditRecord.created_at.desc()).limit(min(limit, 500)))
+        await session.scalars(select(AuditRecord).order_by(AuditRecord.created_at.desc()).limit(min(max(limit, 1), 500)))
     )
     return {
         "records": [

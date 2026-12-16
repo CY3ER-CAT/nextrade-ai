@@ -48,6 +48,11 @@ $ cd frontend && npm run build      # tsc -b && vite build
 
 ---
 
+2026-12-16, after the trading-correctness review (bugs reproduced first in
+`backend/tests/test_regressions.py`; broad rules in `test_matrix_engines.py` and
+`test_matrix_trading.py`). Tests no longer use the network. Run `./scripts/test.sh`
+for current results.
+
 ## Findings
 
 | # | Finding | Status | Named proof |

@@ -5,17 +5,25 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import desc, func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.analytics.metrics import summarize_trades, trade_statistics
+from app.analytics.metrics import max_drawdown, summarize_trades, trade_statistics
 from app.api.core_routes import default_portfolio
-from app.api.serializers import order_dict, position_dict, trade_dict
+from app.api.serializers import live_price, order_dict, position_dict, trade_dict
 from app.backtesting.engine import BacktestConfig, run_backtest
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.database.session import get_db
-from app.execution.simulator import mark_to_market, pre_trade_check, submit_order
+from app.execution.simulator import (
+    cancel_order,
+    current_risk_limits,
+    mark_to_market,
+    match_open_orders,
+    peak_equity,
+    pre_trade_check,
+    submit_order,
+)
 from app.market_data.service import market_data
 from app.models.entities import (
     AuditRecord,
@@ -33,7 +41,7 @@ from app.models.entities import (
     Trade,
 )
 from app.portfolio.engine import diversification, portfolio_snapshot, value_position
-from app.risk.engine import RiskLimits, evaluate_trade
+from app.risk.engine import RiskLimits
 from app.schemas.api import BacktestRequest, ClosePositionRequest, HaltRequest, OrderRequest, RiskLimitUpdate
 from app.services.events import events
 
@@ -58,7 +66,7 @@ async def _portfolio_rows(session: AsyncSession, portfolio: Portfolio) -> tuple[
     for position in positions:
         instrument = instruments.get(position.instrument_id)
         quote = quotes.get(instrument.symbol) if instrument else None
-        rows.append(position_dict(position, instrument, quote.price if quote else None))
+        rows.append(position_dict(position, instrument, live_price(quote)))
     invested = sum(row["market_value"] for row in rows)
     unrealized = sum(row["unrealized_pnl"] for row in rows)
     snapshot = portfolio_snapshot(
@@ -102,6 +110,40 @@ async def _portfolio_rows(session: AsyncSession, portfolio: Portfolio) -> tuple[
     return positions, rows, snapshot
 
 
+async def _mark_portfolio(session: AsyncSession, portfolio: Portfolio) -> None:
+    """Update holdings to live prices, then fill any limit orders they reach."""
+    held = select(Position.instrument_id).where(
+        Position.portfolio_id == portfolio.id, Position.status == "OPEN"
+    )
+    resting = select(Order.instrument_id).where(
+        Order.portfolio_id == portfolio.id, Order.status == "OPEN"
+    )
+    instruments = list(
+        await session.scalars(
+            select(Instrument).where(or_(Instrument.id.in_(held), Instrument.id.in_(resting)))
+        )
+    )
+    quotes = await market_data.quotes(instruments)
+    prices = {
+        instrument.id: price
+        for instrument in instruments
+        if (price := live_price(quotes.get(instrument.symbol))) is not None
+    }
+    await mark_to_market(session, portfolio, prices)
+    for order in await match_open_orders(session, portfolio, prices):
+        symbol = next(item.symbol for item in instruments if item.id == order.instrument_id)
+        await events.publish(
+            "paper",
+            {
+                "type": "order",
+                "order_id": order.id,
+                "symbol": symbol,
+                "status": order.status,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+
+
 async def _store_snapshot(session: AsyncSession, portfolio: Portfolio, snapshot: dict[str, Any]) -> None:
     latest = await session.scalar(
         select(PortfolioSnapshot)
@@ -136,15 +178,8 @@ async def _store_snapshot(session: AsyncSession, portfolio: Portfolio, snapshot:
 @router.get("/portfolio")
 async def portfolio_overview(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     portfolio = await default_portfolio(session)
-    positions, rows, snapshot = await _portfolio_rows(session, portfolio)
-    quotes = {}
-    instruments = await _instrument_map(session)
-    for position in positions:
-        instrument = instruments.get(position.instrument_id)
-        if instrument:
-            quote = await market_data.quote(instrument)
-            quotes[position.instrument_id] = quote.price
-    await mark_to_market(session, portfolio, quotes)
+    await _mark_portfolio(session, portfolio)
+    _, rows, snapshot = await _portfolio_rows(session, portfolio)
     await _store_snapshot(session, portfolio, snapshot)
     return {
         "portfolio": snapshot,
@@ -334,6 +369,28 @@ async def orders(
     return {"orders": [order_dict(order, instruments.get(order.instrument_id)) for order in rows]}
 
 
+@router.post("/orders/{order_id}/cancel")
+async def cancel_order_endpoint(order_id: int, session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    order = await session.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    try:
+        await cancel_order(session, order)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"order": order_dict(order, await session.get(Instrument, order.instrument_id))}
+
+
+async def process_resting_orders(session: AsyncSession) -> None:
+    """Background step: skip the quotes entirely when nothing is resting."""
+    portfolio = await default_portfolio(session)
+    resting = await session.scalar(
+        select(Order.id).where(Order.portfolio_id == portfolio.id, Order.status == "OPEN").limit(1)
+    )
+    if resting is not None:
+        await _mark_portfolio(session, portfolio)
+
+
 @router.post("/positions/{position_id}/close")
 async def close_position_endpoint(
     position_id: int, payload: ClosePositionRequest, session: AsyncSession = Depends(get_db)
@@ -345,8 +402,7 @@ async def close_position_endpoint(
         raise HTTPException(status_code=404, detail="Open position not found")
     portfolio = await session.get(Portfolio, position.portfolio_id)
     instrument = await session.get(Instrument, position.instrument_id)
-    if portfolio.halted:
-        raise HTTPException(status_code=409, detail="Paper trading is halted.")
+    # Allowed while halted: a halt blocks new risk, it must not trap you in a position.
     quote = await market_data.quote(instrument)
     if quote.is_demo:
         raise HTTPException(status_code=503, detail="DEMO data cannot be used for simulated fills.")
@@ -375,14 +431,10 @@ async def close_position_endpoint(
 @router.get("/risk/status")
 async def risk_status(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     portfolio = await default_portfolio(session)
-    positions, rows, snapshot = await _portfolio_rows(session, portfolio)
-    limits = RiskLimits.from_settings()
-    snapshots = list(
-        await session.scalars(
-            select(PortfolioSnapshot).where(PortfolioSnapshot.portfolio_id == portfolio.id)
-        )
-    )
-    peak = max([snapshot_row.equity for snapshot_row in snapshots] + [portfolio.initial_balance, snapshot["equity"]])
+    await _mark_portfolio(session, portfolio)
+    _, rows, snapshot = await _portfolio_rows(session, portfolio)
+    limits = await current_risk_limits(session)
+    peak = max(await peak_equity(session, portfolio), snapshot["equity"])
     drawdown = ((peak - snapshot["equity"]) / peak * 100) if peak > 0 else 0
     rejected = int(
         await session.scalar(
@@ -494,11 +546,16 @@ async def performance(session: AsyncSession = Depends(get_db)) -> dict[str, Any]
         )
     )
     equity_curve = [snapshot.equity for snapshot in snapshots] or [portfolio.equity]
+    # Snapshots are minutes apart, so ratios annualised per snapshot would be
+    # meaningless. Use each day's closing equity; keep drawdown on the full curve.
+    closing = {snapshot.captured_at.date(): snapshot.equity for snapshot in snapshots}
     metrics = summarize_trades(
         [{"pnl": trade.pnl} for trade in trades],
-        equity_curve,
+        [portfolio.initial_balance, *closing.values()] if closing else equity_curve,
         portfolio.initial_balance,
     )
+    metrics["max_drawdown_pct"], metrics["drawdown_curve"] = max_drawdown(equity_curve)
+    metrics["equity_curve"] = equity_curve
     from app.analytics.scorecard import scorecard
 
     card = scorecard(
@@ -560,8 +617,7 @@ async def backtest_run(payload: BacktestRequest, session: AsyncSession = Depends
         .limit(1)
     )
     frame = await market_data.candles(instrument, timeframe=payload.timeframe, limit=800)
-    if frame.is_demo:
-        pass  # Results are explicitly labelled as demo-based in the response.
+    # Demo candles are allowed here: the response labels the result as demo-based.
     config = BacktestConfig(
         strategy_slug=payload.strategy_slug,
         parameters=version.parameters if version else {},
@@ -573,6 +629,7 @@ async def backtest_run(payload: BacktestRequest, session: AsyncSession = Depends
         risk_reward=payload.risk_reward,
         max_holding_bars=payload.max_holding_bars,
         min_confidence=payload.min_confidence,
+        timeframe=payload.timeframe,
     )
     result = await asyncio.to_thread(run_backtest, frame.dataframe, config)
     run = BacktestRun(

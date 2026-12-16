@@ -16,7 +16,7 @@ from app.market_data.yahoo import SUPPORTED_TIMEFRAMES
 from app.models.entities import Instrument, NewsItem, Portfolio, SentimentSnapshot, User, Watchlist
 from app.patterns.engine import detect_all
 from app.services.news import refresh_news, sentiment_summary, store_sentiment_snapshot
-from app.schemas.api import WatchlistRequest
+from app.schemas.api import Timeframe, WatchlistRequest
 
 router = APIRouter(tags=["markets"])
 
@@ -88,13 +88,11 @@ async def instrument_quote(symbol: str, session: AsyncSession = Depends(get_db))
 @router.get("/charts/{symbol}")
 async def chart(
     symbol: str,
-    timeframe: str = "1d",
+    timeframe: Timeframe = "1d",
     limit: int = 300,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     instrument = await _instrument(session, symbol)
-    if timeframe not in SUPPORTED_TIMEFRAMES:
-        raise HTTPException(status_code=400, detail=f"Unsupported timeframe: {timeframe}")
     frame = await market_data.candles(instrument, timeframe=timeframe, limit=min(max(limit, 20), 800))
     df = frame.dataframe
     candles = []
@@ -129,13 +127,11 @@ async def chart(
 @router.get("/indicators/{symbol}")
 async def indicators(
     symbol: str,
-    timeframe: str = "1d",
+    timeframe: Timeframe = "1d",
     limit: int = 300,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     instrument = await _instrument(session, symbol)
-    if timeframe not in SUPPORTED_TIMEFRAMES:
-        raise HTTPException(status_code=400, detail=f"Unsupported timeframe: {timeframe}")
     frame = await market_data.candles(instrument, timeframe=timeframe, limit=min(max(limit, 30), 800))
     analysis = analyze_dataframe(frame.dataframe)
     return {
@@ -150,7 +146,7 @@ async def indicators(
 @router.get("/patterns/{symbol}")
 async def patterns(
     symbol: str,
-    timeframe: str = "1d",
+    timeframe: Timeframe = "1d",
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     instrument = await _instrument(session, symbol)

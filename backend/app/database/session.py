@@ -47,6 +47,9 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 _ADDITIVE_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("orders", "timeframe", "VARCHAR(8)"),
     ("trades", "timeframe", "VARCHAR(8)"),
+    ("portfolios", "day_start_equity", "FLOAT"),
+    ("portfolios", "day_start_date", "VARCHAR(10)"),
+    ("portfolios", "peak_equity", "FLOAT"),
 )
 
 

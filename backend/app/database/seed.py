@@ -176,8 +176,12 @@ async def seed_database(session: AsyncSession) -> None:
         )
         session.add(portfolio)
         await session.flush()
+        first_run = True
+    else:
+        first_run = False
 
-    for symbol in DEFAULT_SETTINGS["watchlist"]:
+    # Only on first run: re-adding these on every start undid the user's removals.
+    for symbol in DEFAULT_SETTINGS["watchlist"] if first_run else []:
         instrument = await session.scalar(select(Instrument).where(Instrument.symbol == symbol))
         if instrument is None:
             continue

@@ -40,10 +40,12 @@ def score_text(text: str) -> tuple[float, str, int, int]:
             positive += weight
         elif token in NEGATIVE:
             negative += weight
-    total = positive + negative
+    # Absolute counts: a negated word is evidence for the other side, so
+    # "growth without fraud" must not add up to nothing.
+    total = abs(positive) + abs(negative)
     if total == 0:
         return 0.0, "neutral", positive, negative
-    score = max(-1.0, min(1.0, (positive - negative) / max(abs(total), 1)))
+    score = max(-1.0, min(1.0, (positive - negative) / total))
     if score > 0.15:
         label = "bullish"
     elif score < -0.15:

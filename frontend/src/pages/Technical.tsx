@@ -18,8 +18,8 @@ import {
   StatusBadge,
 } from "../components/ui";
 import { money, number, pct } from "../lib/format";
+import { TIMEFRAMES } from "../lib/timeframes";
 
-const TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M"];
 
 function indicatorTone(signal: string): "positive" | "negative" | "neutral" {
   if (signal === "bullish") return "positive";

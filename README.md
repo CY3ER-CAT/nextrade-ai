@@ -87,6 +87,19 @@ Then open **http://127.0.0.1:8000/**. API routes remain under `/api/v1`, WebSock
 
 ---
 
+## Orders, limits and daily loss
+
+- **Limit orders** that cannot fill yet rest as `OPEN`. They are checked every 30
+  seconds (and whenever the portfolio is opened), pass the risk engine again before
+  filling, and can be cancelled on the Orders page or with
+  `POST /api/v1/orders/{id}/cancel`.
+- **Risk limits** saved on the Risk page apply to every later check and take
+  precedence over the `RISK_*` environment values.
+- **Daily loss** is measured from the equity at the first activity of each UTC day.
+  **Drawdown** is measured from the highest equity ever recorded.
+- **Halt** blocks new buys and the autopilot. You can still close open positions.
+- DEMO prices never value real holdings; the last live price is kept instead.
+
 ## Autopilot (automatic paper trading)
 
 Open **Autopilot** in the sidebar (`/autopilot`) and press **Start**. Every cycle
@@ -341,7 +354,7 @@ Base path: `/api/v1`. Full schemas in `/docs`.
 - Market: `markets`, `instruments`, `instruments/{symbol}`, `quote`, `charts/{symbol}`, `indicators/{symbol}`, `patterns/{symbol}`, `news`, `sentiment`, `watchlists`
 - AI/agents: `agents`, `agents/{id}`, `agents/tasks`, `agents/analyze`, `agents/ask`, `ai/health`, `ai/inference-logs`
 - Signals/strategies: `signals`, `signals/{id}`, `signals/{id}/paper-trade`, `signals/{id}/reject`, `strategies`, `strategies/{slug}`, `strategies/{slug}/evaluate`
-- Trading: `portfolio`, `portfolio/history`, `positions`, `positions/{id}/close`, `orders`, `trades`, `risk/status`, `risk/limits`, `paper-trading/halt`
+- Trading: `portfolio`, `portfolio/history`, `positions`, `positions/{id}/close`, `orders`, `orders/{id}/cancel`, `trades`, `risk/status`, `risk/limits`, `paper-trading/halt`
 - Research: `backtesting/run`, `backtesting/runs`, `backtesting/runs/{id}`, `analytics/performance`
 - Ops: `monitoring/status`, `monitoring/logs`, `monitoring/alerts`
 
