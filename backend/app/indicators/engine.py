@@ -47,7 +47,8 @@ def rsi(close: pd.Series, period: int = 14) -> pd.Series:
     result = 100 - (100 / (1 + rs))
     result = result.where(avg_loss != 0, 100)
     result = result.where(avg_gain != 0, 0)
-    return result
+    # No movement at all is neutral, not "oversold".
+    return result.mask((avg_gain == 0) & (avg_loss == 0), 50.0)
 
 
 def macd(

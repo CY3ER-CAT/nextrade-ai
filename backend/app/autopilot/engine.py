@@ -258,22 +258,26 @@ class Autopilot:
     ) -> None:
         from app.execution.simulator import mark_to_market
 
-        positions = list(
+        position_ids = list(
             await session.scalars(
-                select(Position).where(
+                select(Position.id).where(
                     Position.portfolio_id == portfolio.id, Position.status == "OPEN"
                 )
             )
         )
         prices: dict[int, float] = {}
-        for position in positions:
-            instrument = await session.get(Instrument, position.instrument_id)
-            symbol = instrument.symbol
+        for position_id in position_ids:
+            symbol = f"position {position_id}"
             try:
+                # Loaded inside the loop: a rollback below expires every object.
+                position = await session.get(Position, position_id)
+                instrument = await session.get(Instrument, position.instrument_id)
+                symbol = instrument.symbol
                 await self._check_exit(session, portfolio, position, instrument, config, report, prices)
             except Exception as exc:
                 # One bad position must not stop the others' stop-loss checks.
                 await session.rollback()
+                await session.refresh(portfolio)
                 report.errors.append(f"{symbol}: exit check failed ({type(exc).__name__}: {exc})")
                 logger.exception("Autopilot exit check failed for %s", symbol)
 
@@ -361,18 +365,19 @@ class Autopilot:
             )
         )
         instruments = list(
-            await session.scalars(
-                select(Instrument)
+            await session.execute(
+                select(Instrument.id, Instrument.symbol)
                 .join(Watchlist, Watchlist.instrument_id == Instrument.id)
+                .where(Watchlist.user_id == portfolio.user_id)
                 .order_by(Instrument.symbol)
             )
         )
-        for instrument in instruments:
-            if instrument.id in open_ids:
+        for instrument_id, symbol in instruments:
+            if instrument_id in open_ids:
                 continue
-            # Read before any rollback: a rollback expires ORM objects.
-            symbol = instrument.symbol
             try:
+                # Loaded inside the loop: a rollback below expires every object.
+                instrument = await session.get(Instrument, instrument_id)
                 await self._consider_entry(session, portfolio, instrument, config, report)
             except Exception as exc:
                 await session.rollback()

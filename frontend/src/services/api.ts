@@ -26,12 +26,21 @@ async function request<T>(
     },
   });
   const text = await response.text();
-  const body = text ? JSON.parse(text) : null;
+  let body: any = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    // An HTML or plain-text error page, usually because the backend is not running.
+    throw new ApiError(`The NEXTRADE backend is not responding (HTTP ${response.status}).`, response.status, text);
+  }
   if (!response.ok) {
-    const detail = body?.detail ?? body ?? response.statusText;
+    // An empty error body is what the dev proxy sends when the backend is down.
+    const detail = body?.detail ?? body ?? (response.statusText || `Request failed (HTTP ${response.status})`);
     const message =
       typeof detail === "string"
         ? detail
+        : Array.isArray(detail) && detail.every((item) => item?.msg)
+          ? detail.map((item) => `${(item.loc ?? []).slice(1).join(".") || "request"}: ${item.msg}`).join("; ")
         : detail?.message
           ? String(detail.message)
           : JSON.stringify(detail);
@@ -336,6 +345,8 @@ export const api = {
     request<{ orders: import("../types").Order[] }>(`/orders${query(params)}`, {}, signal),
   createOrder: (payload: Record<string, any>) =>
     request<Record<string, any>>("/orders", { method: "POST", body: JSON.stringify(payload) }),
+  cancelOrder: (id: number) =>
+    request<{ order: import("../types").Order }>(`/orders/${id}/cancel`, { method: "POST" }),
   closePosition: (id: number) =>
     request<Record<string, any>>(`/positions/${id}/close`, {
       method: "POST",

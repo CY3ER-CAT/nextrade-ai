@@ -1073,12 +1073,15 @@ async def test_stress_s9_risk_rejection_judge_cannot_override(db_session) -> Non
 
 
 @pytest.mark.asyncio
-async def test_stress_s10_duplicate_signal_prevention(client) -> None:
+async def test_stress_s10_duplicate_signal_prevention(client, monkeypatch) -> None:
     """Scenario 10: Duplicate signal prevention (via order confirmation)."""
     # The existing system uses order.confirm_simulation flag and the
     # duplicate-signal mechanism lives at the DB level; we assert the
     # API endpoint returns appropriate status codes.
     # Test body only needs to prove the callable exists and has shape.
+    from tests.helpers import stub_quotes
+
+    stub_quotes(monkeypatch, 100.0)
     resp = client.post(
         "/api/v1/orders",
         json={

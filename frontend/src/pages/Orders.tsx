@@ -37,12 +37,26 @@ export function Orders() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reasons, setReasons] = useState<string[]>([]);
+  const [cancelling, setCancelling] = useState<number | null>(null);
   const [lastOrder, setLastOrder] = useState<Record<string, any> | null>(null);
 
   const rows = (orders.data?.orders ?? []).filter((order) => filter === "all" || order.status === filter);
   const filled = rows.filter((order) => order.status === "FILLED").length;
   const rejected = rows.filter((order) => order.status === "REJECTED").length;
   const open = rows.filter((order) => order.status === "OPEN" || order.status === "PENDING").length;
+
+  const cancel = async (id: number) => {
+    setCancelling(id);
+    try {
+      await api.cancelOrder(id);
+      notify("Order cancelled", `Order #${id} will not fill.`, "info");
+    } catch (cause) {
+      notify("Could not cancel", cause instanceof Error ? cause.message : "Request failed", "negative");
+    } finally {
+      setCancelling(null);
+      await orders.refresh();
+    }
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -142,7 +156,7 @@ export function Orders() {
               </Field>
               {orderType === "LIMIT" && (
                 <Field label="Limit price">
-                  <input className="input mono" type="number" min="0.0001" step="any" value={limitPrice} onChange={(event) => setLimitPrice(event.target.value)} />
+                  <input className="input mono" type="number" min="0.0001" step="any" value={limitPrice} onChange={(event) => setLimitPrice(event.target.value)} required />
                 </Field>
               )}
               <Field label="Stop loss" hint="Used by the risk engine to size and validate the trade.">
@@ -180,7 +194,7 @@ export function Orders() {
           <CardHead title="Execution rules" subtitle="What the simulator actually does" />
           <div className="card-pad" style={{ fontSize: 11.5, color: "var(--muted)", display: "grid", gap: 10 }}>
             <div><strong style={{ color: "var(--text)" }}>Market:</strong> fills immediately at the last provider price plus configured slippage.</div>
-            <div><strong style={{ color: "var(--text)" }}>Limit BUY:</strong> fills only when the last price is at or below your limit; otherwise the order rests as OPEN.</div>
+            <div><strong style={{ color: "var(--text)" }}>Limit BUY:</strong> fills only when the last price is at or below your limit; otherwise the order rests as OPEN and is checked every 30 seconds, with a fresh risk check before it fills.</div>
             <div><strong style={{ color: "var(--text)" }}>Limit SELL:</strong> fills only when the last price is at or above your limit.</div>
             <div><strong style={{ color: "var(--text)" }}>SELL:</strong> can only reduce an existing long position. Shorting is rejected deterministically.</div>
             <div><strong style={{ color: "var(--text)" }}>Risk:</strong> position size, daily loss, drawdown, exposure, concentration and leverage are checked server-side.</div>
@@ -202,6 +216,7 @@ export function Orders() {
                 { value: "FILLED", label: "Filled" },
                 { value: "OPEN", label: "Open" },
                 { value: "REJECTED", label: "Rejected" },
+                { value: "CANCELLED", label: "Cancelled" },
               ]}
             />
           }
@@ -237,7 +252,14 @@ export function Orders() {
                     <td className="faint">{order.order_type}</td>
                     <td className="num">{compact(order.quantity)}</td>
                     <td className="num">{order.limit_price ? money(order.limit_price) : "—"}</td>
-                    <td><StatusBadge status={order.status} /></td>
+                    <td>
+                      <StatusBadge status={order.status} />
+                      {order.status === "OPEN" && (
+                        <button className="btn btn-sm" style={{ marginLeft: 6 }} disabled={cancelling !== null} onClick={() => void cancel(order.id)}>
+                          {cancelling === order.id ? <Spinner /> : "Cancel"}
+                        </button>
+                      )}
+                    </td>
                     <td className="num">{money(order.fill_price)}</td>
                     <td className="num muted">{money(order.fees)}</td>
                     <td className="num muted">{money(order.slippage)}</td>

@@ -20,6 +20,7 @@ import {
 } from "../components/ui";
 import type { BacktestRun } from "../types";
 import { dateTime, money, number, pct } from "../lib/format";
+import { TIMEFRAMES } from "../lib/timeframes";
 
 export function Backtesting() {
   const [params] = useSearchParams();
@@ -137,7 +138,7 @@ export function Backtesting() {
               </Field>
               <Field label="Timeframe">
                 <select className="select" value={timeframe} onChange={(event) => setTimeframe(event.target.value)}>
-                  {["15m", "1h", "4h", "1d", "1w"].map((value) => <option key={value} value={value}>{value}</option>)}
+                  {TIMEFRAMES.map((value) => <option key={value} value={value}>{value}</option>)}
                 </select>
               </Field>
               <Field label="Initial capital"><input className="input mono" type="number" min="1000" value={initialCapital} onChange={(event) => setInitialCapital(event.target.value)} /></Field>

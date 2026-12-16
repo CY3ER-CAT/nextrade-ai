@@ -8,7 +8,7 @@ from app.services.events import events
 
 router = APIRouter(tags=["websocket"])
 
-CHANNELS = {"market", "agents", "signals", "paper", "notifications", "health", "*"}
+CHANNELS = {"market", "agents", "signals", "paper", "notifications", "health", "binary", "alerts", "*"}
 
 
 @router.websocket("/ws/{channel}")

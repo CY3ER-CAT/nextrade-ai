@@ -1,0 +1,2 @@
+/** Candle sizes the backend supports (see TIMEFRAME_MAP in market_data/yahoo.py). */
+export const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1wk"] as const;
