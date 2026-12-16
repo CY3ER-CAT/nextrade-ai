@@ -77,6 +77,12 @@ def test_paper_trade_rejects_unapproved_signal(client: TestClient) -> None:
 def test_order_requires_simulation_confirmation(client: TestClient) -> None:
     response = client.post(
         "/api/v1/orders",
-        json={"symbol": "AAPL", "side": "BUY", "quantity": 1, "order_type": "MARKET"},
+        json={"symbol": "AAPL", "side": "BUY", "quantity": 1, "confirm_simulation": False},
     )
-    assert response.status_code in {400, 409, 422}
+    assert response.status_code == 400
+
+
+def test_orders_are_blocked_on_demo_prices(client: TestClient) -> None:
+    response = client.post("/api/v1/orders", json={"symbol": "AAPL", "side": "BUY", "quantity": 1})
+    assert response.status_code == 503
+    assert "DEMO" in response.json()["detail"]

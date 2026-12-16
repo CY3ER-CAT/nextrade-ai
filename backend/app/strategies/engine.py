@@ -7,7 +7,10 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from app.core.logging import get_logger
 from app.indicators.engine import adx, atr, bollinger, ema, macd, relative_volume, rsi, sma, stochastic, vwap
+
+logger = get_logger(__name__)
 
 
 @dataclass(slots=True)
@@ -134,9 +137,9 @@ def ema_crossover(df: pd.DataFrame, params: dict[str, Any]) -> StrategyCandidate
     reasons = [f"EMA{fast_period} crossed {'above' if cross_up else 'below'} EMA{slow_period}"]
     met, total = 1, 3
     price = _last(close)
-    if price and price > s_now:
+    if price and ((cross_up and price > s_now) or (cross_down and price < s_now)):
         met += 1
-        reasons.append("Price is above the slow EMA" if cross_up else "Price remains above the slow EMA")
+        reasons.append("Price is above the slow EMA" if cross_up else "Price is below the slow EMA")
     if cross_up and (f_now - s_now) / s_now > 0.001:
         met += 1
         reasons.append("Crossover separation is expanding")
@@ -246,14 +249,14 @@ def breakout_confirmation(df: pd.DataFrame, params: dict[str, Any]) -> StrategyC
     if now > prior_high + atr_value * 0.05:
         reasons = [f"Close broke the {lookback}-bar high ({round(prior_high, 4)})"]
         met, total = 2, 3
-        if _last(relative_volume(df)) and _last(relative_volume(df)) >= 1.2:
+        if (relative_volume(df) or 0) >= 1.2:
             met += 1
             reasons.append("Volume expanded on the breakout")
         return _candidate("breakout-confirmation", "Breakout Confirmation", "BUY", df, met, total, reasons, float(params.get("rr", 2)))
     if now < prior_low - atr_value * 0.05:
         reasons = [f"Close broke the {lookback}-bar low ({round(prior_low, 4)})"]
         met, total = 2, 3
-        if _last(relative_volume(df)) and _last(relative_volume(df)) >= 1.2:
+        if (relative_volume(df) or 0) >= 1.2:
             met += 1
             reasons.append("Volume expanded on the breakdown")
         return _candidate("breakout-confirmation", "Breakout Confirmation", "SELL", df, met, total, reasons, float(params.get("rr", 2)))
@@ -372,6 +375,7 @@ def evaluate_strategy(
     try:
         return entry[1](df, params or {})
     except Exception:
+        logger.warning("Strategy %s could not be evaluated", slug, exc_info=True)
         return None
 
 

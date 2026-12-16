@@ -32,6 +32,7 @@ import {
   Tabs,
 } from "../components/ui";
 import { money, number } from "../lib/format";
+import { TIMEFRAMES } from "../lib/timeframes";
 
 type Tab = "model" | "defaults" | "paper" | "provider";
 
@@ -299,7 +300,7 @@ export function SettingsPage() {
                     </Field>
                     <Field label="Default timeframe">
                       <select className="select" value={form.default_timeframe} onChange={(event) => update("default_timeframe", event.target.value)}>
-                        {["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M"].map((value) => <option key={value} value={value}>{value}</option>)}
+                        {TIMEFRAMES.map((value) => <option key={value} value={value}>{value}</option>)}
                       </select>
                     </Field>
                     <Field label="Theme">

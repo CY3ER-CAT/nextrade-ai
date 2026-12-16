@@ -41,6 +41,7 @@ import {
 } from "../components/ui";
 import type { AnalysisReport } from "../types";
 import { dateTime, money, number, pct, pnlClass, titleCase } from "../lib/format";
+import { TIMEFRAMES } from "../lib/timeframes";
 
 type Tab = "overview" | "indicators" | "patterns" | "news" | "agents";
 
@@ -76,7 +77,7 @@ export function Analysis() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params]);
 
-  const timeframes = chart.data?.supported_timeframes ?? ["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M"];
+  const timeframes = chart.data?.supported_timeframes ?? [...TIMEFRAMES];
 
   const updateSymbol = (value: string) => {
     const next = value.toUpperCase();

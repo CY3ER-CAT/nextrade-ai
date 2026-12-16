@@ -19,6 +19,15 @@ def iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
+def live_price(quote: Quote | None) -> float | None:
+    """The quote's price, or None when it must not value real holdings.
+
+    DEMO prices are synthetic: marking a position to one invents profit or
+    loss, and the bogus equity then trips the drawdown limit.
+    """
+    return None if quote is None or quote.is_demo else quote.price
+
+
 def instrument_dict(instrument: Instrument) -> dict[str, Any]:
     return {
         "id": instrument.id,

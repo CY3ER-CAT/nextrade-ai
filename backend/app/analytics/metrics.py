@@ -61,7 +61,12 @@ def summarize_trades(
     final_equity = equity_curve[-1] if equity_curve else initial_capital
     total_return = (final_equity - initial_capital) / initial_capital * 100 if initial_capital else 0
     periods = max(1, len(equity_curve) - 1)
-    annualized = ((final_equity / initial_capital) ** (periods_per_year / periods) - 1) * 100 if initial_capital > 0 and final_equity > 0 else None
+    annualized = None
+    if initial_capital > 0 and final_equity > 0:
+        try:
+            annualized = ((final_equity / initial_capital) ** (periods_per_year / periods) - 1) * 100
+        except OverflowError:  # a big gain over very few bars
+            annualized = None
     rets = [
         (equity_curve[i] - equity_curve[i - 1]) / equity_curve[i - 1]
         for i in range(1, len(equity_curve))

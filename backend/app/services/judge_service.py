@@ -370,11 +370,14 @@ class MasterTradeJudge:
                 summary["agent_count_by_mode"][mode] = (
                     summary["agent_count_by_mode"].get(mode, 0) + 1
                 )
-                direction = output.get("signal", {}).get("direction", "HOLD")
+                opinion = output.get("signal") or {}
+                direction = opinion.get("direction")
+                if direction is None:
+                    continue  # a data agent: it reports facts, not a direction
                 summary["directions"][direction] = (
                     summary["directions"].get(direction, 0) + 1
                 )
-                confidence = output.get("signal", {}).get("confidence", 0)
+                confidence = opinion.get("confidence") or 0
                 summary["confidence_range"]["min"] = min(
                     summary["confidence_range"]["min"], confidence
                 )
@@ -632,15 +635,15 @@ class MasterTradeJudge:
         if news_sentiment is not None:
             return news_sentiment
 
-        from app.services.news import get_sentiment_summary
+        from app.services.news import sentiment_summary
 
         try:
-            summary = await get_sentiment_summary(instrument.symbol, timeframe)
+            summary = await sentiment_summary(self.session, instrument.id)
             return {
                 "sentiment_label": summary.get("label", "neutral"),
                 "sentiment_score": summary.get("score", 0.0),
                 "sample_size": summary.get("sample_size", 0),
-                "headlines": summary.get("headlines", [])[:3],
+                "headlines": [item["headline"] for item in summary.get("items", [])[:3]],
             }
         except Exception as exc:
             logger.warning("News sentiment failed: %s", exc)
@@ -662,11 +665,13 @@ class MasterTradeJudge:
         conflicts: list[str] = []
         agreements: list[str] = []
 
-        directions = set()
-        for agent_id, output in agent_outputs.items():
-            if isinstance(output, dict):
-                direction = output.get("signal", {}).get("direction", "HOLD")
-                directions.add(direction)
+        # Only agents that state a direction can disagree. Counting the data
+        # agents as HOLD made every BUY a "disagreement" that blocked the trade.
+        directions = {
+            (output.get("signal") or {}).get("direction")
+            for output in agent_outputs.values()
+            if isinstance(output, dict)
+        } - {None}
 
         if len(directions) > 1:
             conflicts.append("agent_direction_disagreement")
@@ -782,7 +787,7 @@ class MasterTradeJudge:
             "profit_factor": round(profit_factor, 3),
             "expectancy": round(expectancy, 4),
             "max_drawdown": round(max_dd, 2),
-            "consecutive_losses": self._max_consecutive_losses(trades),
+            "consecutive_losses": self._max_consecutive_losses(ordered),
         }
 
     @staticmethod
@@ -1694,8 +1699,9 @@ class MasterTradeJudge:
             return "other"
 
         slug = (strategy_slug or "").lower()
-        loss_pct = abs(pnl / entry_price) * 100
         price_move = abs(entry_price - (exit_price or entry_price)) / entry_price
+        # Per unit, so the class does not change with the position size.
+        loss_pct = price_move * 100
 
         if loss_pct > 8.0:
             return "unexpected_volatility"
@@ -1711,7 +1717,7 @@ class MasterTradeJudge:
             return "weak_momentum"
         if slug == "":
             return "strategy_mismatch"
-        if price_move < 0.005:
+        if price_move < 0.002:
             return "execution_slippage"
         if loss_pct < 0.5:
             return "stop_loss_too_tight"

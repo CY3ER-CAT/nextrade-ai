@@ -14,6 +14,7 @@ from app.ai.ollama import ollama_client
 from app.analytics.metrics import trade_statistics
 from app.backtesting.engine import BacktestConfig, run_backtest
 from app.core.logging import get_logger
+from app.execution.simulator import current_risk_limits, peak_equity
 from app.indicators.engine import (
     analyze_dataframe,
     classify_trend,
@@ -431,9 +432,10 @@ class RiskManagementAgent(BaseAgent):
             current_exposure_value=exposure,
             symbol_exposure_value=symbol_exposure,
             daily_pnl=portfolio.day_pnl,
-            peak_equity=max(portfolio.initial_balance, portfolio.equity),
+            peak_equity=await peak_equity(context.session, portfolio),
             requested_quantity=None,
             halted=portfolio.halted,
+            limits=await current_risk_limits(context.session),
         )
         context.risk = decision
         return {

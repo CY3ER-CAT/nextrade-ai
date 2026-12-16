@@ -13,6 +13,7 @@ echo "== backend tests =="
 PYTHONPATH=. ../.venv/bin/python -m pytest -q
 
 echo
-echo "== frontend typecheck + production build =="
+echo "== frontend tests + typecheck + production build =="
 cd ../frontend
+npm test
 npm run build

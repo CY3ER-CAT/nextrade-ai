@@ -151,7 +151,7 @@ export function Risk() {
                   <div className="faint" style={{ fontSize: 10, marginTop: 3 }}>Applies to each new BUY; sizing is solved from stop distance.</div>
                 </div>
                 <div>
-                  <Progress value={(Math.abs(Math.min(0, current.daily_pnl)) / Math.max(1, current.equity)) * 100 * 100} label={`Daily loss · limit ${limits.max_daily_loss_pct}%`} tone="warn" />
+                  <Progress value={(Math.abs(Math.min(0, current.daily_pnl)) / Math.max(1, current.daily_loss_limit)) * 100} label={`Daily loss · limit ${limits.max_daily_loss_pct}%`} tone="warn" />
                   <div className="faint" style={{ fontSize: 10, marginTop: 3 }}>Realised + unrealised loss for the current session.</div>
                 </div>
                 <div>

@@ -153,20 +153,29 @@ class OllamaClient:
         # connections died with that loop, so dropping the reference is enough.
 
     def configure(self, fast: dict[str, Any] | None = None, deep: dict[str, Any] | None = None) -> None:
-        if fast:
-            for key in ("think", "num_predict", "temperature", "timeout_s"):
-                if key in fast:
-                    self.fast[key] = fast[key]
-        if deep:
-            for key in ("think", "num_predict", "temperature", "timeout_s"):
-                if key in deep:
-                    self.deep[key] = deep[key]
+        for profile, update in ((self.fast, fast), (self.deep, deep)):
+            for key in ("num_predict", "temperature", "timeout_s"):
+                value = (update or {}).get(key)
+                # Values saved by older versions were not validated; a bad one
+                # must not stop the app from starting.
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    profile[key] = value
         self.fast["num_predict"] = int(max(16, min(int(self.fast["num_predict"]), 512)))
         self.deep["num_predict"] = int(
             max(DEEP_MIN_TOKENS, min(int(self.deep["num_predict"]), DEEP_MAX_TOKENS))
         )
         self.fast["think"] = False
         self.deep["think"] = True
+
+    async def use(self, base_url: Any = None, model: Any = None) -> None:
+        """Switch endpoint or model; the next request uses the new values."""
+        if isinstance(model, str) and model.strip():
+            self.model = model.strip()
+        if isinstance(base_url, str) and base_url.startswith(("http://", "https://")):
+            base_url = base_url.rstrip("/")
+            if base_url != self.base_url:
+                self.base_url = base_url
+                await self.close()  # the HTTP client is bound to the old URL
 
     async def health(self) -> dict[str, Any]:
         started = time.perf_counter()
@@ -250,9 +259,11 @@ class OllamaClient:
             cap = max(DEEP_MIN_TOKENS, min(cap, DEEP_MAX_TOKENS))
         started = time.perf_counter()
         self._pending += 1
+        waiting = True
         try:
             async with self._queue:
-                self._pending = max(0, self._pending - 1)
+                waiting = False
+                self._pending -= 1
                 result = await self._single_call(
                     messages,
                     mode=mode,
@@ -286,7 +297,8 @@ class OllamaClient:
             self._metrics["last_error"] = datetime.now(timezone.utc).isoformat()
             raise
         finally:
-            self._pending = max(0, self._pending - 1)
+            if waiting:  # failed or cancelled before its turn came
+                self._pending -= 1
 
         key = "fast_requests" if mode == "FAST" else "deep_requests"
         self._metrics[key] += 1
@@ -410,9 +422,11 @@ class OllamaClient:
         eval_count = 0
         done_reason = ""
         self._pending += 1
+        waiting = True
         try:
             async with self._queue:
-                self._pending = max(0, self._pending - 1)
+                waiting = False
+                self._pending -= 1
                 http = await self.client()
                 async with http.stream(
                     "POST", "/api/chat", json=payload, timeout=timeout_s or profile["timeout_s"]
@@ -443,7 +457,8 @@ class OllamaClient:
                             "done": bool(chunk.get("done")),
                         }
         finally:
-            self._pending = max(0, self._pending - 1)
+            if waiting:  # failed or cancelled before its turn came
+                self._pending -= 1
 
         ttft_ms = int((first_token_at - started) * 1000) if first_token_at else None
         result = InferenceResult(

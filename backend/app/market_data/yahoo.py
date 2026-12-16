@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -77,6 +77,12 @@ class Quote:
         }
 
 
+def _aged(quote: Quote) -> Quote:
+    """A cached quote with its age measured now, not when it was fetched."""
+    age = (datetime.now(timezone.utc) - quote.timestamp).total_seconds()
+    return replace(quote, freshness_seconds=max(0, int(age)))
+
+
 class YahooFinanceProvider:
     """Public, credential-free Yahoo Finance chart adapter with explicit demo fallback."""
 
@@ -110,7 +116,7 @@ class YahooFinanceProvider:
         now = time.monotonic()
         cached = self._quote_cache.get(symbol)
         if cached and now - cached[0] < 20:
-            return cached[1]
+            return _aged(cached[1])
 
         try:
             client = await self._get_client()
@@ -123,6 +129,8 @@ class YahooFinanceProvider:
             result = payload["chart"]["result"][0]
             meta = result.get("meta", {})
             price = float(meta.get("regularMarketPrice") or meta.get("previousClose") or 0)
+            if not math.isfinite(price) or price <= 0:
+                raise ValueError("No usable price returned")
             previous = float(meta.get("previousClose") or meta.get("chartPreviousClose") or price)
             change = price - previous
             change_pct = (change / previous * 100) if previous else 0
@@ -151,8 +159,8 @@ class YahooFinanceProvider:
         except Exception as exc:  # pragma: no cover - network dependent
             logger.warning("Yahoo quote failed for %s: %s", symbol, exc)
             cached = self._quote_cache.get(symbol)
-            if cached:
-                return cached[1]
+            if cached and not cached[1].is_demo:
+                return _aged(cached[1])
             quote = self._demo_quote(symbol, name)
             self._quote_cache[symbol] = (now, quote)
             return quote
@@ -262,7 +270,7 @@ class YahooFinanceProvider:
             )
         except Exception as exc:  # pragma: no cover - network dependent
             logger.warning("Yahoo candles failed for %s/%s: %s", symbol, timeframe, exc)
-            if cached:
+            if cached and not cached[1].is_demo:
                 frame = cached[1]
                 return MarketFrame(
                     symbol=symbol,
@@ -281,7 +289,8 @@ class YahooFinanceProvider:
                 is_demo=True,
                 meta={"name": symbol, "market_state": "DEMO", "timezone": "UTC"},
             )
-            self._frame_cache[key] = (now, frame)
+            # Retry the provider in 20 seconds, not after the full cache time.
+            self._frame_cache[key] = (now - ttl + 20, frame)
             return MarketFrame(
                 symbol=symbol,
                 timeframe=timeframe,

@@ -19,6 +19,7 @@ import {
 } from "../components/ui";
 import type { Strategy } from "../types";
 import { money, number, titleCase } from "../lib/format";
+import { TIMEFRAMES } from "../lib/timeframes";
 
 const CATEGORY_TONE: Record<string, "positive" | "info" | "violet" | "warning" | "neutral"> = {
   trend: "positive",
@@ -148,7 +149,7 @@ export function Strategies() {
                 </Field>
                 <Field label="Timeframe" style={{ flex: "0 1 100px" }}>
                   <select className="select" value={timeframe} onChange={(event) => setTimeframe(event.target.value)}>
-                    {["15m", "1h", "4h", "1d", "1w"].map((value) => <option key={value} value={value}>{value}</option>)}
+                    {TIMEFRAMES.map((value) => <option key={value} value={value}>{value}</option>)}
                   </select>
                 </Field>
                 <button className="btn btn-primary" onClick={() => void evaluate(evaluating)} disabled={running}>

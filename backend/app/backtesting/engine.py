@@ -13,6 +13,18 @@ from app.strategies.engine import evaluate_strategy
 
 logger = get_logger(__name__)
 
+# Bars in a trading year of US market hours, used to annualise per-bar returns.
+BARS_PER_YEAR = {
+    "1m": 252 * 390,
+    "5m": 252 * 78,
+    "15m": 252 * 26,
+    "30m": 252 * 13,
+    "1h": 252 * 7,
+    "4h": 252 * 2,
+    "1d": 252,
+    "1wk": 52,
+}
+
 
 @dataclass(slots=True)
 class BacktestConfig:
@@ -27,6 +39,7 @@ class BacktestConfig:
     warmup_bars: int = 60
     max_holding_bars: int = 60
     min_confidence: float = 0.5
+    timeframe: str = "1d"
 
 
 def _slipped(price: float, side: str, slippage_bps: float) -> float:
@@ -58,7 +71,6 @@ def run_backtest(df: pd.DataFrame, config: BacktestConfig) -> dict[str, Any]:
     trades: list[dict[str, Any]] = []
     equity_curve: list[float] = []
     pending_entry: dict[str, Any] | None = None
-    pending_exit = False
 
     def close_trade(exit_price: float, timestamp: Any, reason: str) -> None:
         nonlocal cash, position
@@ -91,8 +103,33 @@ def run_backtest(df: pd.DataFrame, config: BacktestConfig) -> dict[str, Any]:
         low = float(row["low"])
         close = float(row["close"])
 
+        entered = pending_entry is not None
+        if pending_entry is not None and position is None:
+            entry_price = _slipped(open_price, "BUY", config.slippage_bps)
+            quantity = pending_entry["quantity"]
+            # The open may be above the close the size was based on, and fees come
+            # on top: buy what the cash covers instead of dropping the trade.
+            affordable = cash / (entry_price * (1 + config.fees_bps / 10000))
+            quantity = min(quantity, math.floor(affordable * 10000) / 10000)
+            notional = quantity * entry_price
+            fees = _fee(notional, config.fees_bps)
+            if quantity > 0:
+                cash -= notional + fees
+                position = {
+                    "entry_price": entry_price,
+                    "quantity": quantity,
+                    "entry_time": timestamp,
+                    "entry_fees": fees,
+                    "stop": pending_entry["stop"],
+                    "target": pending_entry["target"],
+                    "bars_held": 0,
+                }
+            pending_entry = None
+
+        # The entry bar counts too: its low can hit the stop right after the open.
         if position is not None:
-            position["bars_held"] += 1
+            if not entered:
+                position["bars_held"] += 1
             stop = position["stop"]
             target = position["target"]
             exit_price = None
@@ -108,28 +145,6 @@ def run_backtest(df: pd.DataFrame, config: BacktestConfig) -> dict[str, Any]:
                 reason = "max holding period"
             if exit_price is not None:
                 close_trade(_slipped(exit_price, "SELL", config.slippage_bps), timestamp, reason)
-
-        if pending_entry is not None and position is None:
-            entry_price = _slipped(open_price, "BUY", config.slippage_bps)
-            quantity = pending_entry["quantity"]
-            notional = quantity * entry_price
-            fees = _fee(notional, config.fees_bps)
-            if notional + fees <= cash:
-                cash -= notional + fees
-                position = {
-                    "entry_price": entry_price,
-                    "quantity": quantity,
-                    "entry_time": timestamp,
-                    "entry_fees": fees,
-                    "stop": pending_entry["stop"],
-                    "target": pending_entry["target"],
-                    "bars_held": 0,
-                }
-            pending_entry = None
-
-        if pending_exit and position is not None:
-            close_trade(_slipped(open_price, "SELL", config.slippage_bps), timestamp, "signal exit")
-            pending_exit = False
 
         if position is not None:
             equity_curve.append(cash + position["quantity"] * close)
@@ -158,11 +173,15 @@ def run_backtest(df: pd.DataFrame, config: BacktestConfig) -> dict[str, Any]:
         pending_entry = {"quantity": quantity, "stop": stop, "target": target}
 
     if position is not None:
-        close_trade(float(data["close"].iloc[-1]), data["timestamp"].iloc[-1], "end of data")
+        last_close = _slipped(float(data["close"].iloc[-1]), "SELL", config.slippage_bps)
+        close_trade(last_close, data["timestamp"].iloc[-1], "end of data")
+        equity_curve[-1] = cash
 
     if not equity_curve:
         equity_curve = [config.initial_capital]
-    metrics = summarize_trades(trades, equity_curve, config.initial_capital)
+    metrics = summarize_trades(
+        trades, equity_curve, config.initial_capital, BARS_PER_YEAR.get(config.timeframe, 252)
+    )
     return {
         "ok": True,
         "strategy": config.strategy_slug,

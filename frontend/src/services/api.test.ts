@@ -50,4 +50,21 @@ describe("api client", () => {
       message: "DEMO data cannot be used for simulated fills.",
     });
   });
+
+  it("explains which field a validation error is about", async () => {
+    mockFetch(422, { detail: [{ type: "greater_than", loc: ["body", "quantity"], msg: "Input should be greater than 0" }] });
+    await expect(api.createOrder({})).rejects.toMatchObject({ status: 422, message: "quantity: Input should be greater than 0" });
+  });
+
+  it("says the backend is down instead of showing a JSON parse error", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>Bad gateway</html>", { status: 502 })));
+    await expect(api.health()).rejects.toMatchObject({ status: 502, message: expect.stringContaining("not responding") });
+  });
+
+  it("cancels a resting order", async () => {
+    const fetchMock = mockFetch(200, { order: { id: 5, status: "CANCELLED" } });
+    await api.cancelOrder(5);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/orders/5/cancel");
+    expect(fetchMock.mock.calls[0][1].method).toBe("POST");
+  });
 });

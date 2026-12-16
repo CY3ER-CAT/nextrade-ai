@@ -5,12 +5,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
 from app.database.session import get_db
-from app.models.entities import JudgeDecision, JudgeFailurePattern, JudgeStrategyHealth, JudgeLearningRecord, TradeLossAnalysis, Instrument
+from app.models.entities import JudgeDecision, JudgeFailurePattern, JudgeStrategyHealth, JudgeLearningRecord, Trade, TradeLossAnalysis, Instrument
+from app.schemas.api import Timeframe
 from app.services.judge_service import MasterTradeJudge
 
 logger = get_logger(__name__)
@@ -21,11 +22,11 @@ router = APIRouter(prefix="/judge", tags=["Master Trade Judge"])
 @router.post("/analyze", response_model=dict[str, Any])
 async def analyze_signal(
     symbol: str = Query(..., description="Trading symbol"),
-    timeframe: str = Query("1d", description="Candle timeframe"),
+    timeframe: Timeframe = Query("1d", description="Candle timeframe"),
     direction: str = Query(..., description="Order direction: BUY or SELL"),
-    entry_price: float = Query(..., description="Entry price"),
-    stop_loss: float | None = Query(None, description="Stop-loss price"),
-    take_profit: float | None = Query(None, description="Take-profit price"),
+    entry_price: float = Query(..., gt=0, allow_inf_nan=False, description="Entry price"),
+    stop_loss: float | None = Query(None, gt=0, allow_inf_nan=False, description="Stop-loss price"),
+    take_profit: float | None = Query(None, gt=0, allow_inf_nan=False, description="Take-profit price"),
     strategy_slug: str | None = Query(None, description="Strategy identifier"),
     deep: bool = Query(True, description="Use DEEP mode (slower, more thorough)"),
     session: AsyncSession = Depends(get_db),
@@ -58,9 +59,12 @@ async def analyze_signal(
     # same agent outputs, market data and sentiment the rest of the app produces.
     from app.agents.supervisor import SupervisorAgent
 
-    report = await SupervisorAgent().analyze(
-        session, symbol.upper(), timeframe, quote=True, deep=deep
-    )
+    try:
+        report = await SupervisorAgent().analyze(
+            session, symbol.upper(), timeframe, quote=True, deep=deep
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     if report.get("is_demo"):
         raise HTTPException(
             status_code=503,
@@ -117,7 +121,7 @@ async def analyze_signal(
 @router.get("/history", response_model=dict[str, Any])
 async def get_decision_history(
     symbol: str | None = Query(None, description="Filter by symbol"),
-    limit: int = Query(50, description="Maximum records"),
+    limit: int = Query(50, ge=1, le=500, description="Maximum records"),
     session: AsyncSession = Depends(get_db),
 ):
     """Get the Master Trade Judge decision history."""
@@ -151,7 +155,7 @@ async def get_decision_history(
             }
             for d in decisions
         ],
-        "total": limit,
+        "total": len(decisions),
     }
 
 
@@ -235,6 +239,8 @@ async def record_loss_analysis(
     from app.models.entities import TradeLossAnalysis
     from app.services.judge_service import MasterTradeJudge
 
+    if await session.get(Trade, trade_id) is None:
+        raise HTTPException(status_code=404, detail="Trade not found")
     judge = MasterTradeJudge(session)
 
     analysis = await judge.record_trade_loss_analysis(
@@ -257,7 +263,7 @@ async def record_loss_analysis(
 @router.get("/learning-records", response_model=dict[str, Any])
 async def get_learning_records(
     strategy_slug: str | None = Query(None, description="Filter by strategy"),
-    limit: int = Query(50, description="Maximum records"),
+    limit: int = Query(50, ge=1, le=500, description="Maximum records"),
     session: AsyncSession = Depends(get_db),
 ):
     """Get learning engine records from completed trades."""
@@ -286,7 +292,7 @@ async def get_learning_records(
             }
             for r in records
         ],
-        "total": limit,
+        "total": len(records),
     }
 
 
@@ -305,17 +311,13 @@ async def get_judge_status(
     # Get the most recent decision
     stmt = select(JudgeDecision).where(JudgeDecision.instrument_id == instr.id).order_by(
         JudgeDecision.decision_timestamp.desc()
-    )
+    ).limit(1)
     result = await session.scalar(stmt)
     latest_decision = result
 
-    # Get strategy health for strategies used with this instrument
-    stmt2 = (
-        select(JudgeStrategyHealth).join(Signal, JudgeStrategyHealth.strategy_slug == Signal.strategy)  # type: ignore[attr-defined]
-        .where(Signal.instrument_id == instr.id)
-        .distinct()
+    total = await session.scalar(
+        select(func.count(JudgeDecision.id)).where(JudgeDecision.instrument_id == instr.id)
     )
-    # Simplified - just return basic info
 
     return {
         "instrument": symbol.upper(),
@@ -323,5 +325,5 @@ async def get_judge_status(
         "latest_decision_timestamp": (
             latest_decision.decision_timestamp.isoformat() if latest_decision and latest_decision.decision_timestamp else None
         ),
-        "total_decisions": 0,  # would query count
+        "total_decisions": int(total or 0),
     }

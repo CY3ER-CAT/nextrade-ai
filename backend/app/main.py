@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,6 +38,17 @@ async def _heartbeat() -> None:
             )
 
 
+async def _resting_orders() -> None:
+    """Fill limit orders whose price arrives, whether or not a page is open."""
+    while True:
+        await asyncio.sleep(30)
+        try:
+            async with SessionLocal() as session:
+                await trading_routes.process_resting_orders(session)
+        except Exception:
+            logger.exception("Checking resting limit orders failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
@@ -46,18 +57,9 @@ async def lifespan(app: FastAPI):
     async with SessionLocal() as session:
         await seed_database(session)
         await apply_model_settings(session)
-    # Set up async engine for test fixtures
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.pool import NullPool
-    import os
-    engine_url = os.environ.get(
-        "NEXTRADE_DATABASE_URL",
-        "sqlite+aiosqlite:////:memory:",
-    )
-    app.state._engine = create_async_engine(
-        engine_url, poolclass=NullPool, echo=False
-    )
-    task = asyncio.create_task(_heartbeat())
+    tasks = [asyncio.create_task(_heartbeat())]
+    if settings.environment != "test":
+        tasks.append(asyncio.create_task(_resting_orders()))
     if settings.warm_on_startup:
         app.state.warm_task = asyncio.create_task(ollama_client.warm())
     from app.autopilot.engine import autopilot, load_config
@@ -75,9 +77,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await autopilot.stop()
         await binary_engine.stop()
         from app.services.notifier import notifier
@@ -124,6 +126,14 @@ from app.api.judge_routes import router as judge_router  # noqa: E402
 app.include_router(judge_router, prefix=settings.api_prefix, tags=["Master Trade Judge"])
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    # The rejected input is left out: echoing Infinity back is not valid JSON
+    # and turned a plain 422 into a crash.
+    errors = [{key: item[key] for key in ("type", "loc", "msg") if key in item} for item in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception(_request: Request, exc: Exception) -> JSONResponse:
     logger.exception("Unhandled API error")
@@ -133,13 +143,22 @@ async def unhandled_exception(_request: Request, exc: Exception) -> JSONResponse
     )
 
 
+def mount_frontend(app: FastAPI, dist: Path) -> None:
+    """Serve the built single-page app; unknown paths return its index page."""
+    root = dist.resolve()
+    app.mount("/assets", StaticFiles(directory=root / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str) -> FileResponse:
+        if full_path.startswith(("api/", "ws/")):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = (root / full_path).resolve()
+        # Encoded "../" or an absolute path must never reach files outside the build.
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(root / "index.html")
+
+
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 if FRONTEND_DIST.exists():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
-
-    @app.get("/{full_path:path}")
-    async def serve_spa(full_path: str) -> FileResponse:
-        candidate = FRONTEND_DIST / full_path
-        if candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST / "index.html")
+    mount_frontend(app, FRONTEND_DIST)
